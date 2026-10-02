@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>NABZ TUNNEL VPN Cross-Platform</title>
+    <meta name="description" content="Cross-platform Tunnel VPN client and profile generator for Android and Apple iOS/macOS with Hysteria, V2Ray, WireGuard, Hotshare, and direct mobile config exports." />
+    <meta property="og:title" content="NABZ TUNNEL VPN Cross-Platform" />
+    <meta property="og:description" content="Cross-platform Tunnel VPN client and profile generator for Android and Apple iOS/macOS with Hysteria, V2Ray, WireGuard, Hotshare, and direct mobile config exports." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#d9008f" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="NABZ VPN" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <script>
+      // Suppress Vite HMR WebSocket connection warnings in AI Studio preview
+      window.addEventListener('unhandledrejection', function(event) {
+        if (event.reason && (typeof event.reason.message === 'string') && (event.reason.message.includes('WebSocket') || event.reason.message.includes('send'))) {
+          event.preventDefault();
+        }
+      });
+      window.addEventListener('error', function(event) {
+        if (event.message && (typeof event.message === 'string') && (event.message.includes('WebSocket') || event.message.includes('send'))) {
+          event.preventDefault();
+        }
+      });
+    </script>
+  </head>
+  <body class="bg-[#0b0c10] text-slate-100 antialiased selection:bg-pink-600 selection:text-white overflow-x-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

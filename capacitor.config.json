@@ -1,0 +1,14 @@
+{
+  "appId": "com.nabztech.vpn",
+  "appName": "NABZ TUNNEL VPN",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "buildOptions": {
+      "keystorePath": "",
+      "releaseType": "APK"
+    }
+  }
+}

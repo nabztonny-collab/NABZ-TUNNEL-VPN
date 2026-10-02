@@ -1,0 +1,6 @@
+{
+  "name": "NABZ TUNNEL VPN Cross-Platform",
+  "description": "Cross-platform Tunnel VPN client and profile generator for Android and Apple iOS/macOS with Hysteria, V2Ray, WireGuard, Hotshare, and direct mobile config exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
