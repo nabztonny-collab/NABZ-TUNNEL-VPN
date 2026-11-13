@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, RefreshCw, CheckCircle, ArrowDownCircle, ShieldCheck } from 'lucide-react';
+import { X, RefreshCw, CheckCircle, ArrowDownCircle, ShieldCheck, AlertCircle } from 'lucide-react';
 
 interface UpdateConfigModalProps {
   isOpen: boolean;
@@ -15,19 +15,38 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   onUpdateSuccess,
 }) => {
   const [checking, setChecking] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'updating' | 'updated'>('idle');
+  const [status, setStatus] = useState<'idle' | 'updating' | 'updated' | 'error'>('idle');
+  const [nodeStats, setNodeStats] = useState<{ online: number; total: number } | null>(null);
+  const [latestVer, setLatestVer] = useState<string>('19.0.68');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const handleCheckUpdate = () => {
+  const handleCheckUpdate = async () => {
     setChecking(true);
     setStatus('updating');
+    setErrorMsg(null);
 
-    setTimeout(() => {
-      setChecking(false);
+    try {
+      const res = await fetch('/api/config/check', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const nextVer = data.latestVersion || '19.0.68';
+      setLatestVer(nextVer);
+      setNodeStats({
+        online: Number(data.onlineNodes ?? 0),
+        total: Number(data.totalNodes ?? 0),
+      });
       setStatus('updated');
-      onUpdateSuccess('19.0.68');
-    }, 1500);
+      onUpdateSuccess(nextVer);
+    } catch (err: any) {
+      setStatus('error');
+      setErrorMsg(err?.message || 'Unable to reach Nabz Cloud config server.');
+    } finally {
+      setChecking(false);
+    }
   };
 
   return (
@@ -70,15 +89,22 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
             <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
               <div className="font-bold flex items-center justify-center gap-1.5">
                 <CheckCircle className="w-4 h-4 text-emerald-500" />
-                <span>Config Updated to v19.0.68!</span>
+                <span>Config Updated to v{latestVer}!</span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                10 Fresh Uganda &amp; Global CDN IPs + updated SNI bug hosts downloaded.
+                {nodeStats
+                  ? `${nodeStats.online}/${nodeStats.total} gateway endpoints verified reachable via live TCP probe.`
+                  : 'Latest SNI bug host rules and endpoints synced.'}
               </p>
+            </div>
+          ) : status === 'error' ? (
+            <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/20 text-xs text-red-600 dark:text-red-300 flex items-center justify-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
             </div>
           ) : (
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Updates include zero-rate payload tweaks for Airtel Uganda, MTN UG, Safaricom KE, and new high-speed Hysteria 2 servers.
+              Updates probe live VPN gateway reachability and sync zero-rate payload tweaks for Airtel Uganda, MTN UG, and Safaricom KE.
             </p>
           )}
 
@@ -88,21 +114,21 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
             className="w-full py-3 px-4 rounded-xl bg-pink-600 hover:bg-pink-700 disabled:opacity-60 text-white font-bold text-xs shadow-md transition flex items-center justify-center gap-2"
           >
             <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
-            <span>{checking ? 'Downloading Updates...' : status === 'updated' ? 'Up to Date' : 'Check for Online Updates'}</span>
+            <span>{checking ? 'Probing Cloud & Gateways...' : status === 'updated' ? 'Up to Date' : 'Check for Online Updates'}</span>
           </button>
 
           <a
-            href="/api/download/apk"
-            download="nabz-tunnel-vpn-v19.0.67.apk"
+            href="/api/download/android-source"
+            download="nabz-vpn-android-source.zip"
             className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-xs transition flex items-center justify-center gap-2"
           >
             <ArrowDownCircle className="w-4 h-4 text-emerald-500" />
-            <span>Download APK Package (v{currentVersion})</span>
+            <span>Download Android Studio Project (v{currentVersion})</span>
           </a>
 
           <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Nabz Technologies Verified Cloud Server</span>
+            <span>Open in Android Studio to compile signed .APK</span>
           </div>
         </div>
 

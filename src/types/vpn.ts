@@ -38,12 +38,15 @@ export interface NetworkPayload {
 
 export type ConnectionState = 
   | 'disconnected'
+  | 'connecting'
   | 'resolving_dns'
   | 'injecting_payload'
   | 'tls_handshake'
   | 'authenticating'
   | 'connected'
-  | 'reconnecting';
+  | 'disconnecting'
+  | 'reconnecting'
+  | 'error';
 
 export interface ConnectionLog {
   id: string;

@@ -10,6 +10,21 @@
   }
 }
 
+@keyframes orbitRotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-orbit {
+  animation: orbitRotate 1.8s linear infinite;
+  transform-origin: center center;
+  will-change: transform;
+}
+
 html, body {
   overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;

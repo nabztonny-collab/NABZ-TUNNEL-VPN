@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, ShieldCheck, Terminal, Trash2, CheckCircle2, Globe, Activity } from 'lucide-react';
 import { ConnectionLog } from '../types/vpn';
+import { TunnelProxyBrowser } from './TunnelProxyBrowser';
 
 interface PrivacyLogsModalProps {
   isOpen: boolean;
@@ -9,6 +10,8 @@ interface PrivacyLogsModalProps {
   onClearLogs: () => void;
   isVpnConnected: boolean;
   currentIp: string;
+  activeNodeName?: string;
+  sessionId?: string | null;
 }
 
 export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
@@ -18,8 +21,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
   onClearLogs,
   isVpnConnected,
   currentIp,
+  activeNodeName = 'Nabz Gateway',
+  sessionId = null,
 }) => {
-  const [activeTab, setActiveTab] = useState<'logs' | 'privacy'>('logs');
+  const [activeTab, setActiveTab] = useState<'logs' | 'privacy' | 'tunnel'>('logs');
 
   if (!isOpen) return null;
 
@@ -35,7 +40,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base leading-tight">Privacy &amp; Logs</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Tunnel diagnostics &amp; security status</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Tunnel diagnostics, logs &amp; live proxy</p>
             </div>
           </div>
           <button
@@ -50,25 +55,36 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
         <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#181c2c] p-1 gap-1 text-xs">
           <button
             onClick={() => setActiveTab('logs')}
-            className={`flex-1 py-1.5 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition ${
+            className={`flex-1 py-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition ${
               activeTab === 'logs'
                 ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400'
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>Connection Log ({logs.length})</span>
+            <span>Logs ({logs.length})</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('tunnel')}
+            className={`flex-1 py-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition ${
+              activeTab === 'tunnel'
+                ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>Web Tunnel</span>
           </button>
           <button
             onClick={() => setActiveTab('privacy')}
-            className={`flex-1 py-1.5 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition ${
+            className={`flex-1 py-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 transition ${
               activeTab === 'privacy'
                 ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Security Diagnostics</span>
+            <span>Security</span>
           </button>
         </div>
 
@@ -113,6 +129,15 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   ))
                 )}
               </div>
+            </div>
+          ) : activeTab === 'tunnel' ? (
+            <div className="-mt-3">
+              <TunnelProxyBrowser
+                isConnected={isVpnConnected}
+                activeNodeIp={currentIp}
+                activeNodeName={activeNodeName}
+                sessionId={sessionId}
+              />
             </div>
           ) : (
             <div className="space-y-3 text-xs">

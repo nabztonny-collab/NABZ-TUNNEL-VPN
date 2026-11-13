@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Search, Zap, Check, Globe } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Search, Zap, Check, Globe, WifiOff, RefreshCw } from 'lucide-react';
 import { VPNServer } from '../types/vpn';
 import { SERVERS_DATA } from '../data/vpnData';
 
@@ -10,6 +10,11 @@ interface ServerModalProps {
   onSelectServer: (server: VPNServer) => void;
 }
 
+interface LivePingEntry {
+  reachable: boolean;
+  ping: number | null;
+}
+
 export const ServerModal: React.FC<ServerModalProps> = ({
   isOpen,
   onClose,
@@ -18,6 +23,52 @@ export const ServerModal: React.FC<ServerModalProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [filterProtocol, setFilterProtocol] = useState<string>('all');
+  const [livePings, setLivePings] = useState<Record<string, LivePingEntry>>({});
+  const [probing, setProbing] = useState(false);
+
+  const probeAllNodes = async () => {
+    setProbing(true);
+    try {
+      const res = await fetch('/api/nodes/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId: 'all' }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const map: Record<string, LivePingEntry> = {};
+        let bestAlivePing: number | null = null;
+        if (Array.isArray(data.results)) {
+          for (const item of data.results) {
+            map[item.nodeId] = {
+              reachable: Boolean(item.reachable),
+              ping: typeof item.ping === 'number' ? item.ping : null,
+            };
+            if (item.reachable && typeof item.ping === 'number') {
+              if (bestAlivePing === null || item.ping < bestAlivePing) {
+                bestAlivePing = item.ping;
+              }
+            }
+          }
+        }
+        map['auto-select'] = {
+          reachable: bestAlivePing !== null,
+          ping: bestAlivePing,
+        };
+        setLivePings(map);
+      }
+    } catch {
+      // ignore if offline
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && window.location.protocol !== 'file:') {
+      probeAllNodes();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -43,15 +94,25 @@ export const ServerModal: React.FC<ServerModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base leading-tight">Select Server Location</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">High speed optimized tunnel nodes</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Live TCP probe verified nodes</p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={probeAllNodes}
+              disabled={probing}
+              title="Refresh live server pings"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin text-pink-500' : ''}`} />
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Search Bar */}
@@ -89,6 +150,8 @@ export const ServerModal: React.FC<ServerModalProps> = ({
         <div className="flex-1 overflow-y-auto p-3 space-y-2 divide-y divide-slate-100 dark:divide-slate-800/60">
           {filteredServers.map((server) => {
             const isSelected = selectedServer.id === server.id;
+            const live = livePings[server.id];
+
             return (
               <button
                 key={server.id}
@@ -120,17 +183,33 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                     <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                       <span>{server.country}</span>
                       <span>•</span>
-                      <span className="text-[11px]">{server.ip}</span>
+                      <span className="text-[11px]">{server.ip}:{server.port}</span>
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right">
-                    <div className="flex items-center justify-end gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                      <Zap className="w-3 h-3" />
-                      <span>{server.pingMs} ms</span>
-                    </div>
+                    {probing && !live ? (
+                      <div className="text-xs font-semibold text-slate-400">Probing...</div>
+                    ) : live ? (
+                      live.reachable && live.ping !== null ? (
+                        <div className="flex items-center justify-end gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          <Zap className="w-3 h-3" />
+                          <span>{live.ping} ms</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-end gap-1 text-xs font-semibold text-rose-500">
+                          <WifiOff className="w-3 h-3" />
+                          <span>Offline</span>
+                        </div>
+                      )
+                    ) : (
+                      <div className="flex items-center justify-end gap-1 text-xs font-semibold text-slate-400">
+                        <Zap className="w-3 h-3" />
+                        <span>-- ms</span>
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-400">
                       Load: {server.loadPercent}%
                     </div>
@@ -151,7 +230,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
 
         {/* Footer */}
         <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1a1d2b] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>{filteredServers.length} Servers Available</span>
+          <span>{filteredServers.length} Servers Listed</span>
           <span className="font-mono">Port 443 / 8080 / UDP</span>
         </div>
       </div>

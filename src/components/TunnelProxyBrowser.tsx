@@ -15,12 +15,14 @@ interface TunnelProxyBrowserProps {
   isConnected: boolean;
   activeNodeIp: string;
   activeNodeName: string;
+  sessionId?: string | null;
 }
 
 export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
   isConnected,
   activeNodeIp,
   activeNodeName,
+  sessionId = null,
 }) => {
   const [urlInput, setUrlInput] = useState('https://icanhazip.com');
   const [isLoading, setIsLoading] = useState(false);
@@ -47,7 +49,8 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
     const start = performance.now();
 
     try {
-      const endpoint = `/api/proxy?url=${encodeURIComponent(urlToTest)}`;
+      const sessionQuery = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
+      const endpoint = `/api/proxy?url=${encodeURIComponent(urlToTest)}${sessionQuery}`;
       const response = await fetch(endpoint);
       const timeMs = Math.round(performance.now() - start);
 

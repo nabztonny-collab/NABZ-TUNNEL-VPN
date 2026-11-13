@@ -292,8 +292,12 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
 
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1a1e2d] border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
                 <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-pink-600 to-indigo-600 flex items-center justify-center text-white font-bold text-base shadow-md">
-                    NABZ
+                  <div className="w-12 h-12 rounded-2xl overflow-hidden bg-white shadow-md shrink-0">
+                    <img
+                      src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+                      alt="NABZ Logo"
+                      className="w-full h-full object-cover"
+                    />
                   </div>
                   <div>
                     <h4 className="font-bold text-slate-900 dark:text-white">NABZ TUNNEL Web App</h4>
