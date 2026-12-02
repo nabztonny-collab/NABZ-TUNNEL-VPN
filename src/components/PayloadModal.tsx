@@ -1,225 +1,171 @@
 import React, { useState } from 'react';
-import { X, Network, Lock, Check, Edit3, ShieldCheck } from 'lucide-react';
-import { NetworkPayload } from '../types/vpn';
-import { NETWORK_PAYLOADS_DATA } from '../data/vpnData';
+import { X, Check, Lock } from 'lucide-react';
+import type { NetworkPayload } from '../types/vpn';
+import { OperatorIcon } from './OperatorIcon';
 
 interface PayloadModalProps {
   isOpen: boolean;
   onClose: () => void;
   selectedPayload: NetworkPayload;
+  payloads: NetworkPayload[];
   onSelectPayload: (payload: NetworkPayload) => void;
+  isLocked?: boolean;
 }
 
 export const PayloadModal: React.FC<PayloadModalProps> = ({
   isOpen,
   onClose,
   selectedPayload,
+  payloads,
   onSelectPayload,
+  isLocked = false,
 }) => {
-  const [customSni, setCustomSni] = useState(selectedPayload.sniBugHost || 'kyc.airtel.co.ug');
-  const [customHeader, setCustomHeader] = useState(selectedPayload.payloadHeader || '');
-  const [isEditingCustom, setIsEditingCustom] = useState(selectedPayload.id === 'custom-sni-payload');
+  const [customHost, setCustomHost] = useState(
+    selectedPayload.sniBugHost || 'security.cloudflare-dns.com'
+  );
+  const [customDnsIp, setCustomDnsIp] = useState(selectedPayload.dnsIp || '1.1.1.2');
+  const [customStrict, setCustomStrict] = useState(selectedPayload.strictEncryptedDns ?? true);
 
   if (!isOpen) return null;
 
-  const handleSelect = (payload: NetworkPayload) => {
-    if (payload.id === 'custom-sni-payload') {
-      setIsEditingCustom(true);
-    } else {
-      setIsEditingCustom(false);
-      onSelectPayload(payload);
-      onClose();
-    }
-  };
-
-  const handleApplyCustom = () => {
-    const updatedCustom: NetworkPayload = {
-      id: 'custom-sni-payload',
-      name: 'Custom SNI / Bug Host (Active)',
-      operator: 'User Custom',
-      country: 'Custom',
-      iconType: 'custom',
-      description: `SNI: ${customSni}`,
-      sniBugHost: customSni,
-      payloadHeader: customHeader,
-      protocol: 'Hysteria Http',
-      recommendedPort: 443,
-    };
-    onSelectPayload(updatedCustom);
+  const handleApplyCustom = (base: NetworkPayload) => {
+    if (isLocked) return;
+    onSelectPayload({
+      ...base,
+      sniBugHost: customHost.trim() || 'security.cloudflare-dns.com',
+      dnsIp: customDnsIp.trim() || '1.1.1.2',
+      strictEncryptedDns: customStrict,
+    });
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-md max-h-[85vh] flex flex-col rounded-2xl bg-white text-slate-900 shadow-2xl overflow-hidden border border-slate-200 dark:bg-[#151722] dark:text-white dark:border-slate-800">
-        
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1a1d2b]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-pink-100 dark:bg-pink-900/40 flex items-center justify-center text-pink-600 dark:text-pink-400">
-              <Network className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-bold text-base leading-tight">Network / Tweaks Payload</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Carrier zero-rate and bypass methods</p>
-            </div>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md max-h-[82vh] flex flex-col rounded-xl bg-white text-slate-900 shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {isLocked && (
+          <div className="px-3.5 py-2 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs font-bold text-amber-800">
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span>VPN is connected. Disconnect before switching services.</span>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+        )}
 
-        {/* KYC notice banner (matching screenshot text) */}
-        <div className="bg-gradient-to-r from-amber-500/15 via-pink-500/15 to-purple-500/15 border-b border-amber-500/20 px-4 py-2.5 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
-          <ShieldCheck className="w-4 h-4 text-amber-500 shrink-0" />
-          <span>
-            <strong>Airtel & MTN Users:</strong> KYC activation ensures your VPN remains unthrottled on high-speed CDN routes.
-          </span>
-        </div>
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 p-2">
+          {payloads.map((pld) => {
+            const isSelected = pld.id === selectedPayload.id;
+            const isCustom = pld.id === 'custom-dns-profile';
 
-        {/* Payload List or Custom Editor */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
-          {!isEditingCustom ? (
-            NETWORK_PAYLOADS_DATA.map((payload) => {
-              const isSelected = selectedPayload.id === payload.id;
-              return (
+            return (
+              <div
+                key={pld.id}
+                className={`rounded-lg transition ${
+                  isLocked && isSelected
+                    ? 'bg-emerald-50/70'
+                    : isSelected
+                    ? 'bg-pink-50/70'
+                    : ''
+                }`}
+              >
                 <button
-                  key={payload.id}
-                  onClick={() => handleSelect(payload)}
-                  className={`w-full flex items-start justify-between p-3.5 rounded-xl transition text-left ${
-                    isSelected
-                      ? 'bg-pink-50 dark:bg-pink-950/30 border border-pink-300 dark:border-pink-800/70 shadow-sm'
-                      : 'hover:bg-slate-50 dark:hover:bg-[#1a1d2b] border border-slate-200/60 dark:border-slate-800/80'
+                  type="button"
+                  disabled={isLocked}
+                  onClick={() => {
+                    if (isLocked) return;
+                    onSelectPayload(pld);
+                    if (!isCustom) onClose();
+                  }}
+                  className={`w-full px-3 py-3 flex items-center justify-between gap-3 text-left rounded-lg transition ${
+                    isLocked
+                      ? isSelected
+                        ? 'cursor-not-allowed'
+                        : 'opacity-50 cursor-not-allowed'
+                      : 'hover:bg-slate-50 cursor-pointer'
                   }`}
                 >
-                  <div className="flex items-start gap-3">
-                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
-                      payload.iconType === 'airtel'
-                        ? 'bg-red-500 text-white shadow-sm'
-                        : payload.iconType === 'mtn'
-                        ? 'bg-amber-400 text-slate-900 font-black'
-                        : payload.iconType === 'safaricom'
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-indigo-600 text-white'
-                    }`}>
-                      {payload.iconType === 'airtel' && 'airtel'}
-                      {payload.iconType === 'mtn' && 'MTN'}
-                      {payload.iconType === 'safaricom' && 'SAF'}
-                      {payload.iconType === 'cloud' && 'VPN'}
-                      {payload.iconType === 'custom' && 'SNI'}
-                    </div>
-
-                    <div className="pr-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-semibold text-sm text-slate-900 dark:text-white leading-tight">
-                          {payload.name}
-                        </span>
-                        {payload.requiresKYC && (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded">
-                            <Lock className="w-2.5 h-2.5" />
-                            KYC
-                          </span>
-                        )}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <OperatorIcon kind={pld.iconType} sizeClass="w-10 h-10" />
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-[15px] text-slate-900 truncate">
+                        {pld.name}
                       </div>
-
-                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 line-clamp-2">
-                        {payload.description}
-                      </p>
-
-                      <div className="flex items-center gap-2 mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span className="font-mono bg-slate-100 dark:bg-[#202436] px-1.5 py-0.5 rounded">
-                          {payload.protocol}
-                        </span>
-                        <span>•</span>
-                        <span className="font-mono">SNI: {payload.sniBugHost}</span>
+                      <div className="text-xs font-bold text-[#15803d] leading-snug mt-0.5">
+                        {pld.description}
                       </div>
                     </div>
                   </div>
+                  {isSelected ? (
+                    <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : isLocked ? (
+                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  ) : null}
+                </button>
 
-                  <div className={`w-6 h-6 rounded-full flex items-center justify-center border transition mt-0.5 shrink-0 ${
-                    isSelected
-                      ? 'bg-pink-600 border-pink-600 text-white'
-                      : 'border-slate-300 dark:border-slate-700'
-                  }`}>
-                    {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                {isCustom && isSelected && !isLocked && (
+                  <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-100">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] text-slate-500 block mb-1">
+                          SNI / DoH Host
+                        </label>
+                        <input
+                          type="text"
+                          value={customHost}
+                          onChange={(e) => setCustomHost(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-slate-500 block mb-1">
+                          Resolver IP
+                        </label>
+                        <input
+                          type="text"
+                          value={customDnsIp}
+                          onChange={(e) => setCustomDnsIp(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-center justify-between text-[11px] text-slate-700 cursor-pointer">
+                      <span className="flex items-center gap-1.5">
+                        <Lock className="w-3 h-3 text-emerald-600" />
+                        <span>Strict Encrypted DNS</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={customStrict}
+                        onChange={(e) => setCustomStrict(e.target.checked)}
+                        className="accent-pink-600"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyCustom(pld)}
+                      className="w-full py-2 rounded-lg bg-[#e6007a] hover:opacity-95 text-white font-bold text-xs cursor-pointer"
+                    >
+                      Save Custom Endpoint
+                    </button>
                   </div>
-                </button>
-              );
-            })
-          ) : (
-            <div className="p-2 space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Edit3 className="w-4 h-4 text-pink-600 dark:text-pink-400" />
-                  <span className="font-bold text-sm">Custom Bug Host & Header</span>
-                </div>
-                <button
-                  onClick={() => setIsEditingCustom(false)}
-                  className="text-xs text-pink-600 dark:text-pink-400 hover:underline"
-                >
-                  Back to List
-                </button>
+                )}
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  SNI / Bug Host (Front Domain)
-                </label>
-                <input
-                  type="text"
-                  value={customSni}
-                  onChange={(e) => setCustomSni(e.target.value)}
-                  placeholder="e.g. kyc.airtel.co.ug or pulse.mtn.co.ug"
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1c1f30] text-slate-900 dark:text-white font-mono focus:ring-2 focus:ring-pink-500 focus:outline-none"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Zero-rated host or free CDN reverse-proxy used to bypass ISP billing firewalls.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  HTTP Injection Payload Header
-                </label>
-                <textarea
-                  rows={4}
-                  value={customHeader}
-                  onChange={(e) => setCustomHeader(e.target.value)}
-                  placeholder="GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
-                  className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1c1f30] text-slate-900 dark:text-white focus:ring-2 focus:ring-pink-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="pt-2 flex gap-2">
-                <button
-                  onClick={() => setIsEditingCustom(false)}
-                  className="flex-1 py-2 text-xs font-medium rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleApplyCustom}
-                  className="flex-1 py-2 text-xs font-bold rounded-xl bg-pink-600 hover:bg-pink-700 text-white shadow-sm"
-                >
-                  Save & Apply Custom SNI
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })}
         </div>
 
-        {/* Footer */}
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1a1d2b] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>Config Version: 19.0.67</span>
+        <div className="px-3 py-2 border-t border-slate-100 bg-slate-50 flex justify-end">
           <button
-            onClick={() => setIsEditingCustom(!isEditingCustom)}
-            className="text-pink-600 dark:text-pink-400 hover:underline font-semibold flex items-center gap-1"
+            type="button"
+            onClick={onClose}
+            aria-label="Close Payload List"
+            className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded-lg hover:bg-slate-200 transition cursor-pointer"
           >
-            <Edit3 className="w-3 h-3" />
-            {isEditingCustom ? 'Show Presets' : 'Custom Bug Host'}
+            <X className="w-3.5 h-3.5" />
+            <span>Close</span>
           </button>
         </div>
       </div>

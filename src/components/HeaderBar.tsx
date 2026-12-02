@@ -1,105 +1,79 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
-import { soundManager } from '../utils/soundEffects';
+import type { AppTheme } from '../types/vpn';
 
 interface HeaderBarProps {
-  mode: 'M' | 'D' | 'G';
-  onSelectMode: (mode: 'M' | 'D' | 'G') => void;
+  theme: AppTheme;
+  onSelectTheme: (theme: AppTheme) => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
 }
 
-export const HeaderBar: React.FC<HeaderBarProps> = ({ mode, onSelectMode }) => {
-  const [soundEnabled, setSoundEnabled] = useState(soundManager.enabled);
-
-  const toggleSound = () => {
-    soundManager.enabled = !soundManager.enabled;
-    setSoundEnabled(soundManager.enabled);
-    if (soundManager.enabled) {
-      soundManager.playClick();
-    }
-  };
-
-  // Capsule styling based on active theme mode
-  const capsuleBg =
-    mode === 'M'
-      ? 'bg-[#700038]/75 border-pink-300/25'
-      : mode === 'D'
-      ? 'bg-slate-900/80 border-slate-700/60'
-      : 'bg-emerald-950/80 border-emerald-500/35';
-
-  const activePillBg =
-    mode === 'M'
-      ? 'bg-[#df007a] text-white shadow-[0_2px_8px_rgba(223,0,122,0.6)]'
-      : mode === 'D'
-      ? 'bg-blue-600 text-white shadow-[0_2px_8px_rgba(37,99,235,0.6)]'
-      : 'bg-emerald-500 text-white shadow-[0_2px_8px_rgba(16,185,129,0.6)]';
-
+export const HeaderBar: React.FC<HeaderBarProps> = ({
+  theme,
+  onSelectTheme,
+  soundEnabled,
+  onToggleSound,
+}) => {
   return (
-    <header className="w-full flex flex-col items-center justify-center pt-1.5 sm:pt-2 pb-0.5 select-none">
-      {/* Developed By : Nabz Technologies (Matching Screenshot) */}
-      <h1 className="text-white font-black text-sm sm:text-base tracking-wide drop-shadow-[0_1px_3px_rgba(0,0,0,0.4)] font-sans text-center leading-tight">
-        Developed By : <span className="font-black">Nabz Technologies</span>
-      </h1>
+    <header className="w-full flex flex-col items-center gap-2 pt-1 text-white select-none">
+      <p className="text-[15px] font-bold tracking-tight text-white text-center drop-shadow-xs">
+        Developed By : Nabz Technologies
+      </p>
 
-      {/* Mode Controls & Sound Pill (matching Screenshot: [ M   D | G ]   ( 🔊 )) */}
-      <div className="flex items-center justify-center gap-2.5 mt-1">
-        {/* Capsule with M, D, G and vertical divider */}
+      <div className="flex items-center justify-center gap-2.5">
         <div
-          className={`backdrop-blur-md rounded-full px-1.5 py-0.5 flex items-center gap-1 border shadow-inner transition-colors duration-300 ${capsuleBg}`}
+          className="flex items-center bg-black/25 p-1 rounded-full border border-white/10"
+          role="group"
+          aria-label="Theme Mode"
         >
-          {/* M - Nabz Magenta Theme */}
           <button
-            onClick={() => onSelectMode('M')}
-            className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-black text-[11px] sm:text-xs transition-all active:scale-90 cursor-pointer ${
-              mode === 'M'
-                ? activePillBg
-                : 'text-white/80 hover:text-white'
+            type="button"
+            onClick={() => onSelectTheme('magenta')}
+            title="Magenta Theme (M)"
+            className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+              theme === 'magenta'
+                ? 'bg-[#ff0090] text-white shadow-sm'
+                : 'text-white/85 hover:text-white'
             }`}
-            title="Nabz Magenta Theme (M)"
           >
             M
           </button>
-
-          {/* D - Cyber OLED Dark Theme */}
           <button
-            onClick={() => onSelectMode('D')}
-            className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-black text-[11px] sm:text-xs transition-all active:scale-90 cursor-pointer ${
-              mode === 'D'
-                ? activePillBg
-                : 'text-white/80 hover:text-white'
+            type="button"
+            onClick={() => onSelectTheme('dark')}
+            title="Dark Theme (D)"
+            className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+              theme === 'dark'
+                ? 'bg-slate-900 text-white shadow-sm ring-1 ring-white/40'
+                : 'text-white/85 hover:text-white'
             }`}
-            title="Cyber OLED Dark Theme (D)"
           >
             D
           </button>
-
-          {/* Vertical Divider matching Screenshot: D | G */}
-          <div className="w-[1px] h-3 bg-white/30 mx-0.5" />
-
-          {/* G - Emerald Green Tunnel Theme */}
+          <span className="h-4 w-px bg-white/25 mx-0.5" aria-hidden="true" />
           <button
-            onClick={() => onSelectMode('G')}
-            className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center font-black text-[11px] sm:text-xs transition-all active:scale-90 cursor-pointer ${
-              mode === 'G'
-                ? activePillBg
-                : 'text-white/80 hover:text-white'
+            type="button"
+            onClick={() => onSelectTheme('green')}
+            title="Green Theme (G)"
+            className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+              theme === 'green'
+                ? 'bg-emerald-700 text-white shadow-sm ring-1 ring-white/40'
+                : 'text-white/85 hover:text-white'
             }`}
-            title="Emerald Glow Tunnel Theme (G)"
           >
             G
           </button>
         </div>
 
-        {/* Circular Sound Toggle Button */}
         <button
-          onClick={toggleSound}
-          className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full backdrop-blur-md border flex items-center justify-center text-white shadow-inner transition-all active:scale-90 cursor-pointer ${capsuleBg}`}
-          title={soundEnabled ? 'Mute Sounds' : 'Unmute Sounds'}
+          type="button"
+          onClick={onToggleSound}
+          title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+          aria-label="Toggle sound"
+          className="w-10 h-10 rounded-full bg-black/25 hover:bg-black/35 border border-white/10 text-white flex items-center justify-center transition cursor-pointer"
         >
-          {soundEnabled ? (
-            <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white drop-shadow" />
-          ) : (
-            <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white/50" />
-          )}
+          {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
         </button>
       </div>
     </header>

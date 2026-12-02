@@ -4,9 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>NABZ TUNNEL VPN Cross-Platform</title>
-    <meta name="description" content="Cross-platform Tunnel VPN client and profile generator for Android and Apple iOS/macOS with Hysteria, V2Ray, WireGuard, Hotshare, and direct mobile config exports." />
+    <meta name="description" content="NABZ TUNNEL VPN Android app and cross-platform Encrypted DNS (DoH/DoT) client by Nabz Technologies." />
     <meta property="og:title" content="NABZ TUNNEL VPN Cross-Platform" />
-    <meta property="og:description" content="Cross-platform Tunnel VPN client and profile generator for Android and Apple iOS/macOS with Hysteria, V2Ray, WireGuard, Hotshare, and direct mobile config exports." />
+    <meta property="og:description" content="NABZ TUNNEL VPN Android app and cross-platform Encrypted DNS (DoH/DoT) client by Nabz Technologies." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#d9008f" />
@@ -16,9 +16,90 @@
     <meta name="apple-mobile-web-app-title" content="NABZ VPN" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="icon" type="image/png" href="/assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png" />
+    <link rel="icon" type="image/png" href="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png" />
     <link rel="icon" href="/favicon.ico" />
     <script>
+      // Apply saved M/D/G theme immediately before first paint (native SharedPreferences -> localStorage)
+      (function () {
+        var mode = 'M';
+        try {
+          var nativeTheme =
+            window.AndroidVpn && typeof window.AndroidVpn.getTheme === 'function'
+              ? window.AndroidVpn.getTheme()
+              : null;
+          var stored = nativeTheme || localStorage.getItem('nabz_theme_mode');
+          if (stored === 'D' || stored === 'G' || stored === 'M') {
+            mode = stored;
+          }
+          if (nativeTheme && (nativeTheme === 'D' || nativeTheme === 'G' || nativeTheme === 'M')) {
+            localStorage.setItem('nabz_theme_mode', nativeTheme);
+          }
+        } catch (e) {}
+        var bg =
+          mode === 'D'
+            ? 'linear-gradient(180deg, #0b0f19 0%, #070a12 60%, #020408 100%)'
+            : mode === 'G'
+            ? 'linear-gradient(180deg, #065f46 0%, #044a37 55%, #022c22 100%)'
+            : 'linear-gradient(180deg, #d8006c 0%, #c80064 55%, #b40058 100%)';
+        var bar = mode === 'D' ? '#0b0f19' : mode === 'G' ? '#064e3b' : '#df007a';
+        var st = document.createElement('style');
+        st.id = 'nabz-init-bg';
+        st.textContent =
+          'html, body { background: ' + bg + ' !important; color: #ffffff; margin: 0; padding: 0; }';
+        document.head.appendChild(st);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', bar);
+      })();
+
+      // Legacy Android 8.0+ (Chrome 61+) WebView runtime polyfills
+      (function () {
+        if (typeof globalThis === 'undefined' && typeof window !== 'undefined') {
+          window.globalThis = window;
+        }
+        if (!String.prototype.replaceAll) {
+          String.prototype.replaceAll = function (search, replacement) {
+            if (search instanceof RegExp) {
+              var flags = search.flags.indexOf('g') === -1 ? search.flags + 'g' : search.flags;
+              return this.replace(new RegExp(search.source, flags), replacement);
+            }
+            return this.split(String(search)).join(String(replacement));
+          };
+        }
+        if (!Array.prototype.flat) {
+          Array.prototype.flat = function (depth) {
+            var d = depth === undefined ? 1 : Number(depth);
+            var flatten = function (arr, curDepth) {
+              var res = [];
+              for (var i = 0; i < arr.length; i++) {
+                if (Array.isArray(arr[i]) && curDepth > 0) {
+                  res.push.apply(res, flatten(arr[i], curDepth - 1));
+                } else {
+                  res.push(arr[i]);
+                }
+              }
+              return res;
+            };
+            return flatten(this, d);
+          };
+        }
+        if (!Array.prototype.flatMap) {
+          Array.prototype.flatMap = function (cb, thisArg) {
+            return this.map(cb, thisArg).flat(1);
+          };
+        }
+        if (!Object.fromEntries) {
+          Object.fromEntries = function (entries) {
+            var obj = {};
+            if (entries) {
+              for (var i = 0; i < entries.length; i++) {
+                var pair = entries[i];
+                if (pair) obj[pair[0]] = pair[1];
+              }
+            }
+            return obj;
+          };
+        }
+      })();
       // Suppress Vite HMR WebSocket connection warnings in AI Studio preview
       window.addEventListener('unhandledrejection', function(event) {
         if (event.reason && (typeof event.reason.message === 'string') && (event.reason.message.includes('WebSocket') || event.reason.message.includes('send'))) {
@@ -32,9 +113,14 @@
       });
     </script>
   </head>
-  <body class="bg-[#0b0c10] text-slate-100 antialiased selection:bg-pink-600 selection:text-white overflow-x-hidden">
-    <div id="root"></div>
+  <body class="overflow-x-hidden m-0 p-0">
+    <div id="root">
+      <div id="nabz-boot-splash" style="position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100vh;height:100dvh;background:inherit;display:flex;align-items:center;justify-content:center;z-index:9999;">
+        <div style="width:112px;height:112px;border-radius:9999px;background:#ffffff;border:3px solid #e2e8f0;overflow:hidden;display:flex;align-items:center;justify-content:center;box-shadow:0 12px 32px rgba(0,0,0,0.35);">
+          <img src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png" alt="NABZ TUNNEL VPN" style="width:100%;height:100%;object-fit:cover;border-radius:9999px;" />
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

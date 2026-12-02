@@ -1,5 +1,5 @@
 {
-  "appId": "com.nabztech.vpn",
+  "appId": "com.nabz.tunnel",
   "appName": "NABZ TUNNEL VPN",
   "webDir": "dist",
   "server": {

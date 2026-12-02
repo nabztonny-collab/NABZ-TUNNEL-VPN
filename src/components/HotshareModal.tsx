@@ -1,190 +1,396 @@
-import React, { useState } from 'react';
-import { X, Wifi, Share2, Copy, Check, Shield, Smartphone, Laptop, Apple } from 'lucide-react';
-import { HotshareConfig } from '../types/vpn';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Copy, Check, AlertCircle, Lock, Apple, Monitor, Smartphone } from 'lucide-react';
+import type { HotshareStatus } from '../types/vpn';
 
 interface HotshareModalProps {
   isOpen: boolean;
   onClose: () => void;
   isVpnConnected: boolean;
+  onOpenAppleSetup?: () => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export const HotshareModal: React.FC<HotshareModalProps> = ({
   isOpen,
   onClose,
   isVpnConnected,
+  onOpenAppleSetup,
 }) => {
-  const [config, setConfig] = useState<HotshareConfig>({
-    enabled: false,
-    localIp: '192.168.43.1',
-    port: 8080,
-    authEnabled: false,
+  const [httpPort, setHttpPort] = useState<string>('8080');
+  const [socks5Port, setSocks5Port] = useState<string>('1080');
+  const [authEnabled, setAuthEnabled] = useState<boolean>(false);
+  const [username, setUsername] = useState<string>('nabz');
+  const [password, setPassword] = useState<string>('nabzshare1');
+  const [showProxyDetails, setShowProxyDetails] = useState<boolean>(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [status, setStatus] = useState<HotshareStatus>({
+    running: false,
+    supported: false,
+    gatewayIp: '192.168.43.1',
+    httpPort: 8080,
     socks5Port: 1080,
-    connectedClients: 0,
+    authEnabled: false,
+    viaVpnDns: isVpnConnected,
+    vpnConnected: isVpnConnected,
+    stopOnVpnDrop: true,
+    activeClients: 0,
+    totalConnections: 0,
+    bytesUp: 0,
+    bytesDown: 0,
+    uptimeSec: 0,
+    clients: [],
   });
 
-  const [copied, setCopied] = useState(false);
+  const bridge = typeof window !== 'undefined' ? (window as any).AndroidVpn : undefined;
+  const hasNativeHotshare =
+    typeof bridge?.startHotshare === 'function' && typeof bridge?.getHotshareStatus === 'function';
+
+  const pollStatus = () => {
+    if (!hasNativeHotshare) return;
+    try {
+      const raw = bridge.getHotshareStatus();
+      if (raw) {
+        const parsed = JSON.parse(raw) as HotshareStatus;
+        setStatus(parsed);
+        if (parsed.running) setShowProxyDetails(true);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    pollStatus();
+    if (!hasNativeHotshare) return;
+    const iv = setInterval(pollStatus, 1500);
+    return () => clearInterval(iv);
+  }, [isOpen, hasNativeHotshare]);
 
   if (!isOpen) return null;
 
-  const toggleHotshare = () => {
-    setConfig((prev) => ({
-      ...prev,
-      enabled: !prev.enabled,
-      connectedClients: !prev.enabled ? 1 : 0,
-    }));
+  const copyText = (val: string, key: string) => {
+    navigator.clipboard?.writeText?.(val);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const copyConfigString = () => {
-    navigator.clipboard.writeText(`${config.localIp}:${config.port}`);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleOpenHotspotSettings = () => {
+    setActionError(null);
+    if (typeof bridge?.openHotspotSettings === 'function') {
+      bridge.openHotspotSettings();
+      return;
+    }
+    setShowProxyDetails(true);
+    setActionError('Open Android Settings -> Network & internet -> Hotspot & tethering to enable Wi-Fi Hotspot or USB tethering.');
   };
+
+  const handleToggleProxy = () => {
+    setActionError(null);
+    if (!hasNativeHotshare) {
+      setShowProxyDetails(true);
+      setActionError(
+        'Real Hotspot Tether sockets (HTTP :8080 / SOCKS5 :1080) run inside the installed NABZ TUNNEL VPN Android APK, not inside a desktop/web browser tab.'
+      );
+      return;
+    }
+    try {
+      if (status.running) {
+        bridge.stopHotshare();
+      } else {
+        const resRaw = bridge.startHotshare(
+          JSON.stringify({
+            httpPort: Number(httpPort) || 8080,
+            socks5Port: Number(socks5Port) || 1080,
+            authEnabled,
+            username,
+            password,
+            stopOnVpnDrop: true,
+          })
+        );
+        if (resRaw) {
+          const parsed = JSON.parse(resRaw);
+          if (parsed && parsed.ok === false && parsed.error) {
+            setActionError(String(parsed.error));
+          } else {
+            setShowProxyDetails(true);
+          }
+        }
+      }
+      setTimeout(pollStatus, 250);
+    } catch (e: any) {
+      setActionError(e?.message || 'Unable to toggle Hotspot Tether proxy.');
+    }
+  };
+
+  const activeBannerText = status.running
+    ? isVpnConnected || status.vpnConnected
+      ? 'You are Sharing VPN Internet !!'
+      : 'Proxy Active — Connect VPN to Tunnel Traffic'
+    : 'Hotspot Tether Ready — Toggle to Share';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-md max-h-[85vh] flex flex-col rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden border border-slate-200 dark:bg-[#13151f] dark:text-white dark:border-slate-800">
-        
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#181b28]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/40 flex items-center justify-center text-blue-600 dark:text-blue-400">
-              <Share2 className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-bold text-base leading-tight">Hotshare Proxy Tether</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Share VPN connection over WiFi Hotspot</p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 dark:hover:bg-slate-800 dark:hover:text-white transition"
+    <div className="fixed inset-0 z-50 bg-slate-100 text-slate-900 flex flex-col">
+      {/* Magenta Top App Bar */}
+      <header className="bg-[#df007a] text-white px-4 py-3.5 flex items-center gap-3 shadow-md shrink-0">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Back"
+          className="p-1.5 rounded-lg hover:bg-white/15 transition cursor-pointer"
+        >
+          <ArrowLeft className="w-6 h-6" />
+        </button>
+        <h2 className="text-lg font-bold tracking-tight">Hotspot Tether</h2>
+      </header>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 max-w-lg mx-auto w-full">
+        {/* Status Banner */}
+        <div className="bg-white rounded-lg border border-slate-200 shadow-xs p-3.5 text-center">
+          <p
+            className={`text-base font-extrabold italic ${
+              status.running
+                ? isVpnConnected || status.vpnConnected
+                  ? 'text-[#16a34a]'
+                  : 'text-amber-600'
+                : 'text-slate-600'
+            }`}
           >
-            <X className="w-5 h-5" />
+            {activeBannerText}
+          </p>
+          {status.running && (
+            <p className="text-[11px] font-mono text-slate-600 mt-1">
+              {status.gatewayIp}:{status.httpPort} &bull; Clients: {status.activeClients} &bull; ↑{' '}
+              {formatBytes(status.bytesUp)} / ↓ {formatBytes(status.bytesDown)}
+            </p>
+          )}
+        </div>
+
+        {/* Control Card: HOTSPOT SETTING + Normal Left-to-Right Green Switch */}
+        <div className="bg-white rounded-lg border border-slate-200 shadow-xs p-2.5 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleOpenHotspotSettings}
+            className="flex-1 py-2.5 px-4 rounded bg-slate-300 hover:bg-slate-400/70 active:scale-[0.99] text-slate-900 font-extrabold text-sm tracking-wide uppercase transition cursor-pointer"
+          >
+            HOTSPOT SETTING
+          </button>
+
+          <div className="h-9 w-px bg-slate-200" />
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={status.running}
+            aria-label="Toggle Internet Sharing"
+            onClick={handleToggleProxy}
+            className={`relative w-14 h-7 rounded-full transition-colors duration-200 cursor-pointer shrink-0 focus:outline-none ${
+              status.running ? 'bg-[#16a34a]' : 'bg-slate-300'
+            }`}
+          >
+            <span
+              className={`absolute left-0.5 top-0.5 w-6 h-6 rounded-full bg-white shadow-md transition-transform duration-200 ${
+                status.running ? 'translate-x-7' : 'translate-x-0'
+              }`}
+            />
           </button>
         </div>
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          
-          {/* Status Switcher */}
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-500/10 via-purple-500/10 to-pink-500/10 border border-blue-500/20 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                config.enabled ? 'bg-emerald-500 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-500'
-              }`}>
-                <Wifi className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="font-bold text-sm">
-                  Hotshare Server {config.enabled ? 'ACTIVE' : 'OFFLINE'}
-                </h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {config.enabled ? `${config.connectedClients} device connected` : 'Turn ON to share with Apple / PC'}
-                </p>
-              </div>
-            </div>
-
-            <button
-              onClick={toggleHotshare}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow-sm ${
-                config.enabled
-                  ? 'bg-red-500 hover:bg-red-600 text-white'
-                  : 'bg-blue-600 hover:bg-blue-700 text-white'
-              }`}
-            >
-              {config.enabled ? 'Stop Server' : 'Start Server'}
-            </button>
+        {actionError && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 flex items-start gap-2 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+            <span>{actionError}</span>
           </div>
+        )}
 
-          {!isVpnConnected && (
-            <div className="text-xs p-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 flex items-center gap-2">
-              <Shield className="w-4 h-4 shrink-0 text-amber-500" />
-              <span>
-                Tip: Connect NABZ Tunnel VPN first so shared devices get zero-rated tunneled traffic.
+        {/* Step-by-Step Guide Card */}
+        <div className="bg-white rounded-lg border border-slate-200 shadow-xs p-4 text-slate-800 text-[15px] leading-relaxed space-y-2">
+          <p className="font-bold">Guide:</p>
+          <ol className="space-y-1 text-sm sm:text-[15px]">
+            <li>1. Connect NABZ TUNNEL VPN on this host phone first.</li>
+            <li>2. Tap HOTSPOT SETTING and turn on Wi-Fi Hotspot (or USB Tether), then toggle the switch above to green (ON).</li>
+            <li>3. Connect your PC or other phone to the hotspot Wi-Fi.</li>
+            <li>4. Open Wi-Fi / Network Proxy Settings on the PC or client device.</li>
+            <li>
+              5. Set Manual Proxy to:{' '}
+              <button
+                type="button"
+                onClick={() => setShowProxyDetails((v) => !v)}
+                className="font-bold text-[#df007a] hover:underline cursor-pointer"
+              >
+                {status.gatewayIp}:{status.httpPort} (Click Here)
+              </button>
+            </li>
+            <li>6. Save settings and browse securely through the phone&apos;s VPN.</li>
+          </ol>
+
+          <p className="pt-2 text-sm sm:text-[15px] font-medium text-slate-700">
+            You can now enjoy the VPN connection on your PC or secondary device!
+          </p>
+        </div>
+
+        {/* Manual Proxy & PC Configuration Card */}
+        {showProxyDetails && (
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xs p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-extrabold text-slate-900 text-sm">
+                Manual Proxy Configuration
+              </span>
+              <span
+                className={`font-mono font-bold ${
+                  status.running ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                {status.running ? `LIVE • Clients: ${status.activeClients}` : 'STANDBY'}
               </span>
             </div>
-          )}
 
-          {/* Proxy Addresses */}
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1a1e2d] border border-slate-200 dark:border-slate-800">
-              <span className="text-[10px] text-slate-400 font-semibold uppercase block">HTTP Proxy Port</span>
-              <span className="font-mono text-base font-bold text-slate-900 dark:text-white">8080</span>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1a1e2d] border border-slate-200 dark:border-slate-800">
-              <span className="text-[10px] text-slate-400 font-semibold uppercase block">SOCKS5 Port</span>
-              <span className="font-mono text-base font-bold text-slate-900 dark:text-white">1080</span>
-            </div>
-          </div>
-
-          {/* Proxy IP Address card */}
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#1a1e2d] border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-            <div>
-              <span className="text-[10px] text-slate-400 font-semibold uppercase block">Tether Gateway IP</span>
-              <span className="font-mono font-bold text-sm text-slate-900 dark:text-white">192.168.43.1</span>
-            </div>
-
-            <button
-              onClick={copyConfigString}
-              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-pink-600 flex items-center gap-1 font-semibold transition"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
-
-          {/* Device Setup Guides */}
-          <div className="space-y-2.5 text-xs">
-            <h4 className="font-bold text-slate-700 dark:text-slate-300">How to Connect Devices:</h4>
-
-            {/* Apple iPhone guide */}
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5 bg-white dark:bg-[#171926]">
-              <div className="flex items-center gap-2 font-bold text-pink-600 dark:text-pink-400">
-                <Apple className="w-4 h-4" />
-                <span>Apple iPhone / iPad / Mac</span>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <span className="text-[10px] text-slate-500 block">Proxy Hostname (IP)</span>
+                <div className="flex items-center justify-between gap-1 mt-0.5">
+                  <span className="font-mono font-bold text-slate-900">{status.gatewayIp}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(status.gatewayIp, 'ip')}
+                    className="p-1 rounded hover:bg-slate-200 cursor-pointer"
+                  >
+                    {copiedKey === 'ip' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                  </button>
+                </div>
               </div>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed text-[11px]">
-                1. Connect iPhone to this Android phone's Personal Hotspot.<br />
-                2. In iPhone Settings &gt; Wi-Fi &gt; tap (i) &gt; Configure Proxy &gt; Manual.<br />
-                3. Server: <strong className="font-mono text-slate-900 dark:text-white">192.168.43.1</strong> &bull; Port: <strong className="font-mono text-slate-900 dark:text-white">8080</strong>.<br />
-                4. Tap Save. All iPhone apps and Safari now bypass restrictions!
+
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                <span className="text-[10px] text-slate-500 block">Proxy Ports (HTTP / SOCKS5)</span>
+                <div className="flex items-center justify-between gap-1 mt-0.5">
+                  <span className="font-mono font-bold text-slate-900">
+                    {status.httpPort} / {status.socks5Port}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(String(status.httpPort), 'port')}
+                    className="p-1 rounded hover:bg-slate-200 cursor-pointer"
+                  >
+                    {copiedKey === 'port' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* PC & Mobile Setup Quick Reference */}
+            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2 text-[11px] text-slate-700">
+              <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                <Monitor className="w-3.5 h-3.5 text-[#df007a]" />
+                <span>PC (Windows 10/11 &amp; macOS) Setup</span>
+              </div>
+              <p>
+                <strong>Windows:</strong> Settings &rarr; Network &amp; internet &rarr; Proxy &rarr; Manual proxy setup &rarr; Address:{' '}
+                <code className="font-mono font-bold text-slate-900">{status.gatewayIp}</code>, Port:{' '}
+                <code className="font-mono font-bold text-slate-900">{status.httpPort}</code> &rarr; Save.
+              </p>
+              <p>
+                <strong>macOS:</strong> System Settings &rarr; Wi-Fi &rarr; Details &rarr; Proxies &rarr; Enable Web Proxy (HTTP) &amp; Secure Web Proxy (HTTPS):{' '}
+                <code className="font-mono font-bold text-slate-900">{status.gatewayIp}:{status.httpPort}</code>.
+              </p>
+              <div className="flex items-center gap-1.5 font-bold text-slate-900 pt-1">
+                <Smartphone className="w-3.5 h-3.5 text-[#df007a]" />
+                <span>Android Client Setup</span>
+              </div>
+              <p>
+                Wi-Fi &rarr; Modify Network &rarr; Advanced &rarr; Proxy: <strong>Manual</strong> &rarr; Hostname{' '}
+                <code className="font-mono font-bold text-slate-900">{status.gatewayIp}</code>, Port{' '}
+                <code className="font-mono font-bold text-slate-900">{status.httpPort}</code>.
               </p>
             </div>
 
-            {/* Laptop / Windows / Mac guide */}
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5 bg-white dark:bg-[#171926]">
-              <div className="flex items-center gap-2 font-bold text-indigo-600 dark:text-indigo-400">
-                <Laptop className="w-4 h-4" />
-                <span>PC & Laptop Browser Proxy</span>
+            {!status.running && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="text-[10px] text-slate-500 block mb-1">HTTP Port</label>
+                  <input
+                    type="number"
+                    value={httpPort}
+                    onChange={(e) => setHttpPort(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-500 block mb-1">SOCKS5 Port</label>
+                  <input
+                    type="number"
+                    value={socks5Port}
+                    onChange={(e) => setSocks5Port(e.target.value)}
+                    className="w-full px-2 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-xs"
+                  />
+                </div>
               </div>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed text-[11px]">
-                Set Windows/Mac Network Settings &gt; Manual Proxy &gt; Address: 192.168.43.1, Port: 8080.
-              </p>
-            </div>
+            )}
 
-            {/* Android secondary phone */}
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5 bg-white dark:bg-[#171926]">
-              <div className="flex items-center gap-2 font-bold text-emerald-600 dark:text-emerald-400">
-                <Smartphone className="w-4 h-4" />
-                <span>Second Android Phone</span>
+            <label className="flex items-center justify-between cursor-pointer pt-1">
+              <span className="flex items-center gap-1.5 font-semibold text-slate-700">
+                <Lock className="w-3.5 h-3.5 text-pink-600" />
+                <span>Require Proxy Username &amp; Password</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={authEnabled}
+                disabled={status.running}
+                onChange={(e) => setAuthEnabled(e.target.checked)}
+                className="accent-[#df007a]"
+              />
+            </label>
+
+            {authEnabled && (
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={username}
+                  disabled={status.running}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Username"
+                  className="px-2 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={password}
+                  disabled={status.running}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password"
+                  className="px-2 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-xs"
+                />
               </div>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed text-[11px]">
-                Wi-Fi &gt; Long press Network &gt; Modify Network &gt; Advanced &gt; Proxy Manual.
-              </p>
-            </div>
+            )}
+
+            {onOpenAppleSetup && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAppleSetup();
+                }}
+                className="w-full py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Apple className="w-4 h-4 fill-current" />
+                <span>Apple iPhone / macOS Profile Setup</span>
+              </button>
+            )}
           </div>
-
-        </div>
-
-        {/* Footer */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#181b28] flex justify-end">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-bold text-xs shadow-md transition"
-          >
-            Close Hotshare
-          </button>
-        </div>
+        )}
       </div>
     </div>
   );

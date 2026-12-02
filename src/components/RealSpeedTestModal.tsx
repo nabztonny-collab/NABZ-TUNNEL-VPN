@@ -1,20 +1,28 @@
-import React, { useState } from 'react';
-import { 
-  X, 
-  Gauge, 
-  Play, 
-  RotateCw, 
-  ArrowDown, 
-  ArrowUp, 
-  AlertCircle
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  X,
+  Gauge,
+  Play,
+  RotateCw,
+  ArrowDown,
+  ArrowUp,
+  AlertCircle,
+  Square,
+  ShieldCheck,
+  Wifi,
 } from 'lucide-react';
+import type { SpeedTestMetrics } from '../types/vpn';
 
 interface RealSpeedTestModalProps {
   isOpen: boolean;
   onClose: () => void;
   activeNodeName: string;
   nodeId?: string;
+  serverIp?: string;
+  serverPort?: number;
   sessionId?: string | null;
+  vpnConnected?: boolean;
+  vpnProtocol?: string;
 }
 
 export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
@@ -22,56 +30,216 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
   onClose,
   activeNodeName,
   nodeId = 'auto-select',
+  serverIp = '1.1.1.2',
+  serverPort = 443,
   sessionId = null,
+  vpnConnected = false,
+  vpnProtocol = 'Encrypted DNS Shield (DoH/DoT)',
 }) => {
   const [isRunning, setIsRunning] = useState(false);
-  const [downloadSpeed, setDownloadSpeed] = useState<number | null>(null);
-  const [uploadSpeed, setUploadSpeed] = useState<number | null>(null);
-  const [pingMs, setPingMs] = useState<number | null>(null);
+  const [phaseLabel, setPhaseLabel] = useState<string>('Idle');
   const [progress, setProgress] = useState(0);
+  const [metrics, setMetrics] = useState<SpeedTestMetrics | null>(null);
+  const [liveDownMbps, setLiveDownMbps] = useState<number | null>(null);
+  const [liveUpMbps, setLiveUpMbps] = useState<number | null>(null);
+  const [livePingMs, setLivePingMs] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const runningLockRef = useRef(false);
+
+  const bridge = typeof window !== 'undefined' ? (window as any).AndroidVpn : undefined;
+
+  const cancelRunningTest = () => {
+    if (abortCtrlRef.current) {
+      abortCtrlRef.current.abort();
+      abortCtrlRef.current = null;
+    }
+    try {
+      bridge?.cancelNativeSpeedTest?.();
+    } catch {}
+    runningLockRef.current = false;
+    setIsRunning(false);
+    setPhaseLabel('Cancelled');
+  };
+
+  useEffect(() => {
+    if (!isOpen && isRunning) {
+      cancelRunningTest();
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const runTest = async () => {
+    if (runningLockRef.current || isRunning) return;
+    runningLockRef.current = true;
     setIsRunning(true);
-    setProgress(10);
-    setDownloadSpeed(null);
-    setUploadSpeed(null);
-    setPingMs(null);
+    setProgress(4);
+    setPhaseLabel('Probing latency & jitter...');
+    setLiveDownMbps(null);
+    setLiveUpMbps(null);
+    setLivePingMs(null);
+    setMetrics(null);
     setErrorMsg(null);
 
-    try {
-      // 1. Real TCP latency probe
-      const targetNode = nodeId === 'auto-select' ? 'de-fra-01' : nodeId;
-      const pingRes = await fetch('/api/nodes/ping', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nodeId: targetNode }),
-      });
-      const pingData = await pingRes.json();
-      if (!pingRes.ok || typeof pingData.ping !== 'number') {
-        throw new Error(pingData.error || `Node ${activeNodeName} is unreachable`);
-      }
-      setPingMs(pingData.ping);
-      setProgress(35);
+    const testStartMs = performance.now();
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
 
-      // 2. Real Download Test (Stream 2MB binary payload)
+    try {
+      if (typeof bridge?.runNativeSpeedTest === 'function') {
+        const prevProgress = (window as any).onNativeSpeedTestProgress;
+        (window as any).onNativeSpeedTestProgress = (phase: string, pct: number, mbps: number) => {
+          setProgress(Math.max(0, Math.min(100, Number(pct) || 0)));
+          if (phase === 'ping') {
+            setPhaseLabel('Measuring multi-sample RTT & jitter...');
+          } else if (phase === 'download') {
+            setPhaseLabel('Streaming adaptive download...');
+            if (mbps > 0) setLiveDownMbps(Number(mbps.toFixed(2)));
+          } else if (phase === 'upload') {
+            setPhaseLabel('Streaming adaptive upload...');
+            if (mbps > 0) setLiveUpMbps(Number(mbps.toFixed(2)));
+          }
+        };
+
+        const nativeResult = await new Promise<any>((resolve, reject) => {
+          const prevComplete = (window as any).onNativeSpeedTestComplete;
+          const timer = setTimeout(() => {
+            (window as any).onNativeSpeedTestComplete = prevComplete;
+            (window as any).onNativeSpeedTestProgress = prevProgress;
+            reject(new Error('Native speed test timed out'));
+          }, 45000);
+
+          (window as any).onNativeSpeedTestComplete = (payload: any) => {
+            clearTimeout(timer);
+            (window as any).onNativeSpeedTestComplete = prevComplete;
+            (window as any).onNativeSpeedTestProgress = prevProgress;
+            resolve(payload);
+          };
+
+          bridge.runNativeSpeedTest(
+            JSON.stringify({
+              serverIp,
+              serverPort,
+              serverName: activeNodeName,
+            })
+          );
+        });
+
+        if (!nativeResult?.ok) {
+          throw new Error(nativeResult?.error || 'Native speed test aborted or failed');
+        }
+
+        const outMetrics: SpeedTestMetrics = {
+          pingMs: Number(nativeResult.pingMs),
+          minPingMs: Number(nativeResult.minPingMs),
+          jitterMs: Number(nativeResult.jitterMs),
+          packetLossPct: Number(nativeResult.packetLossPct),
+          downloadMbps: Number(nativeResult.downloadMbps),
+          uploadMbps: Number(nativeResult.uploadMbps),
+          durationSec: Number(nativeResult.durationSec),
+          serverName: String(nativeResult.serverName || activeNodeName),
+          vpnConnected: Boolean(nativeResult.vpnConnected),
+          vpnProtocol: String(nativeResult.vpnProtocol || vpnProtocol),
+          vpnLatencyMs: typeof nativeResult.vpnLatencyMs === 'number' ? nativeResult.vpnLatencyMs : null,
+          externalLatencyMs:
+            typeof nativeResult.externalLatencyMs === 'number' ? nativeResult.externalLatencyMs : null,
+          bytesTransferred: Number(nativeResult.bytesTransferred || 0),
+          testedAt: new Date().toLocaleTimeString(),
+        };
+        setLivePingMs(outMetrics.pingMs);
+        setLiveDownMbps(outMetrics.downloadMbps);
+        setLiveUpMbps(outMetrics.uploadMbps);
+        setMetrics(outMetrics);
+        setProgress(100);
+        setPhaseLabel('Completed');
+        return;
+      }
+
+      const targetNode = nodeId === 'auto-select' ? 'cf-security' : nodeId;
+      const samples: number[] = [];
+      let failedSamples = 0;
+
+      for (let i = 0; i < 3; i++) {
+        if (ctrl.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        try {
+          const pingRes = await fetch('/api/nodes/ping', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nodeId: targetNode }),
+            signal: ctrl.signal,
+          });
+          const pingData = await pingRes.json();
+          if (pingRes.ok && typeof pingData.ping === 'number') {
+            samples.push(Math.max(1, Math.round(pingData.ping)));
+          } else {
+            failedSamples++;
+          }
+        } catch (err: any) {
+          if (err?.name === 'AbortError') throw err;
+          failedSamples++;
+        }
+        setProgress(8 + (i + 1) * 6);
+      }
+
+      if (samples.length === 0) {
+        throw new Error(`Node ${activeNodeName} is unreachable during latency probe`);
+      }
+
+      const avgPing = Math.max(1, Math.round(samples.reduce((a, b) => a + b, 0) / samples.length));
+      const minPing = Math.min(...samples);
+      let jitterSum = 0;
+      for (let i = 1; i < samples.length; i++) {
+        jitterSum += Math.abs(samples[i] - samples[i - 1]);
+      }
+      const jitterMs = samples.length > 1 ? Math.round(jitterSum / (samples.length - 1)) : 0;
+      const packetLossPct = Math.round((failedSamples / 3) * 100);
+      setLivePingMs(avgPing);
+
+      let externalLatencyMs: number | null = null;
+      try {
+        const extT0 = performance.now();
+        const extRes = await fetch(`/api/ip`, { cache: 'no-store', signal: ctrl.signal });
+        if (extRes.ok) {
+          externalLatencyMs = Math.max(1, Math.round(performance.now() - extT0));
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') throw err;
+      }
+
+      setPhaseLabel('Streaming 2 MB binary download...');
       const sessionQuery = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
       const dlStart = performance.now();
       const dlRes = await fetch(`/api/speedtest/chunk?size=2097152${sessionQuery}`, {
         cache: 'no-store',
+        signal: ctrl.signal,
       });
-      if (!dlRes.ok) {
-        throw new Error(`Download stream failed (HTTP ${dlRes.status})`);
-      }
-      const dlBuf = await dlRes.arrayBuffer();
-      const dlDurationSeconds = Math.max((performance.now() - dlStart) / 1000, 0.01);
-      const dlMbps = parseFloat(((dlBuf.byteLength * 8) / dlDurationSeconds / (1024 * 1024)).toFixed(2));
-      setDownloadSpeed(dlMbps);
-      setProgress(70);
+      if (!dlRes.ok) throw new Error(`Download failed (HTTP ${dlRes.status})`);
 
-      // 3. Real Upload Test (Stream 1MB binary payload to /api/speedtest/upload)
+      let dlBytes = 0;
+      if (dlRes.body && typeof dlRes.body.getReader === 'function') {
+        const reader = dlRes.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            dlBytes += value.byteLength;
+            const elSec = Math.max((performance.now() - dlStart) / 1000, 0.03);
+            setLiveDownMbps(parseFloat(((dlBytes * 8) / elSec / (1024 * 1024)).toFixed(2)));
+            setProgress(28 + Math.min(35, Math.round((dlBytes / 2097152) * 35)));
+          }
+        }
+      } else {
+        const dlBuf = await dlRes.arrayBuffer();
+        dlBytes = dlBuf.byteLength;
+      }
+      const dlElapsedSec = Math.max((performance.now() - dlStart) / 1000, 0.02);
+      const downloadMbps = parseFloat(((dlBytes * 8) / dlElapsedSec / (1024 * 1024)).toFixed(2));
+      setLiveDownMbps(downloadMbps);
+      setProgress(65);
+
+      setPhaseLabel('Streaming 1 MB binary upload...');
       const uploadPayload = new Uint8Array(1048576);
       for (let i = 0; i < uploadPayload.length; i += 4096) {
         uploadPayload[i] = (i >> 8) & 0xff;
@@ -82,118 +250,206 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: uploadPayload,
+        signal: ctrl.signal,
       });
-      if (!upRes.ok) {
-        throw new Error(`Upload stream failed (HTTP ${upRes.status})`);
-      }
+      if (!upRes.ok) throw new Error(`Upload failed (HTTP ${upRes.status})`);
       const upData = await upRes.json();
-      const upDurationSeconds = Math.max((performance.now() - upStart) / 1000, 0.01);
-      const bytesUploaded = Number(upData.receivedBytes) || uploadPayload.byteLength;
-      const upMbps = parseFloat(((bytesUploaded * 8) / upDurationSeconds / (1024 * 1024)).toFixed(2));
-      setUploadSpeed(upMbps);
+      const upBytes = Number(upData.receivedBytes) || uploadPayload.byteLength;
+      const upElapsedSec = Math.max((performance.now() - upStart) / 1000, 0.02);
+      const uploadMbps = parseFloat(((upBytes * 8) / upElapsedSec / (1024 * 1024)).toFixed(2));
+      setLiveUpMbps(uploadMbps);
+
+      const durationSec = parseFloat(Math.max((performance.now() - testStartMs) / 1000, 0.1).toFixed(1));
+      setMetrics({
+        pingMs: avgPing,
+        minPingMs: minPing,
+        jitterMs,
+        packetLossPct,
+        downloadMbps,
+        uploadMbps,
+        durationSec,
+        serverName: activeNodeName,
+        vpnConnected,
+        vpnProtocol,
+        vpnLatencyMs: avgPing,
+        externalLatencyMs,
+        bytesTransferred: dlBytes + upBytes,
+        testedAt: new Date().toLocaleTimeString(),
+      });
       setProgress(100);
+      setPhaseLabel('Completed');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Speed test failed due to network error.');
+      if (err?.name === 'AbortError') {
+        setErrorMsg('Speed test cancelled.');
+      } else {
+        setErrorMsg(err?.message || 'Speed test failed due to network error.');
+      }
     } finally {
+      abortCtrlRef.current = null;
+      runningLockRef.current = false;
       setIsRunning(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-md rounded-3xl bg-[#121420] text-white p-6 border border-slate-800 shadow-2xl relative">
-        <button
-          onClick={onClose}
-          className="absolute top-4 right-4 p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-2xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center">
-            <Gauge className="w-5 h-5" />
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md">
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-slate-900 to-slate-800 text-white">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-white/10 text-pink-400 flex items-center justify-center">
+              <Gauge className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-bold text-sm tracking-tight">VPN-Aware Speed Test</h3>
+              <p className="text-[11px] text-slate-400">Multi-probe RTT, jitter, packet loss &amp; binary throughput</p>
+            </div>
           </div>
-          <div>
-            <h3 className="font-extrabold text-base tracking-tight">Real Network Speed Test</h3>
-            <p className="text-xs text-slate-400">Live TCP probe &amp; binary throughput check</p>
-          </div>
+          <button
+            onClick={() => {
+              if (isRunning) cancelRunningTest();
+              onClose();
+            }}
+            aria-label="Close Speed Test"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        {/* Server & Status */}
-        <div className="p-3 rounded-2xl bg-slate-900/80 border border-slate-800 flex items-center justify-between mb-5">
-          <div>
-            <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-bold">Testing Server</span>
-            <span className="text-xs font-bold text-slate-200">{activeNodeName}</span>
-          </div>
-          <div className="text-right">
-            <span className="text-[10px] text-slate-400 uppercase tracking-wider block font-bold">Latency</span>
-            <span className="text-xs font-bold text-emerald-400 font-mono">
-              {pingMs !== null ? `${pingMs} ms` : '--'}
+        <div className="p-5">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 mb-4">
+            <div className="min-w-0">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-semibold">Active Target</span>
+              <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">{activeNodeName}</span>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${
+                vpnConnected
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              {vpnConnected ? <ShieldCheck className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
+              <span>{vpnConnected ? 'Via VPN Route' : 'Normal Network'}</span>
             </span>
           </div>
-        </div>
 
-        {/* Speeds Metric Cards */}
-        <div className="grid grid-cols-2 gap-3 mb-5">
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-pink-900/30 to-purple-900/20 border border-pink-500/20 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-xs text-pink-400 font-bold mb-1">
-              <ArrowDown className="w-4 h-4" />
-              <span>Download</span>
+          <div className="grid grid-cols-2 gap-3 mb-3">
+            <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/25 text-center">
+              <div className="flex items-center justify-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-bold mb-1">
+                <ArrowDown className="w-4 h-4" />
+                <span>Download</span>
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                {liveDownMbps !== null ? liveDownMbps.toFixed(2) : '--'}
+              </div>
+              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">Mbps</span>
             </div>
-            <div className="text-3xl font-black font-mono tracking-tight text-white">
-              {downloadSpeed !== null ? downloadSpeed : '--'}
+
+            <div className="p-3.5 rounded-xl bg-pink-50 dark:bg-pink-950/30 border border-pink-200 dark:border-pink-500/25 text-center">
+              <div className="flex items-center justify-center gap-1.5 text-xs text-pink-700 dark:text-pink-400 font-bold mb-1">
+                <ArrowUp className="w-4 h-4" />
+                <span>Upload</span>
+              </div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                {liveUpMbps !== null ? liveUpMbps.toFixed(2) : '--'}
+              </div>
+              <span className="text-[11px] font-mono text-pink-700 dark:text-pink-300">Mbps</span>
             </div>
-            <span className="text-[10px] font-bold text-pink-300">Mbps</span>
           </div>
 
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-cyan-900/30 to-blue-900/20 border border-cyan-500/20 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-xs text-cyan-400 font-bold mb-1">
-              <ArrowUp className="w-4 h-4" />
-              <span>Upload</span>
+          <div className="grid grid-cols-3 gap-2 mb-4 text-center">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Ping / Min</span>
+              <span className="font-mono tabular-nums font-bold text-xs text-emerald-700 dark:text-emerald-300">
+                {livePingMs !== null ? `${livePingMs} ms` : '--'}
+                {metrics ? ` / ${metrics.minPingMs}` : ''}
+              </span>
             </div>
-            <div className="text-3xl font-black font-mono tracking-tight text-white">
-              {uploadSpeed !== null ? uploadSpeed : '--'}
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Jitter</span>
+              <span className="font-mono tabular-nums font-bold text-xs text-slate-900 dark:text-white">
+                {metrics ? `${metrics.jitterMs} ms` : '--'}
+              </span>
             </div>
-            <span className="text-[10px] font-bold text-cyan-300">Mbps</span>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Loss</span>
+              <span className="font-mono tabular-nums font-bold text-xs text-amber-700 dark:text-amber-300">
+                {metrics ? `${metrics.packetLossPct}%` : '--'}
+              </span>
+            </div>
           </div>
-        </div>
 
-        {/* Real Error Banner */}
-        {errorMsg && (
-          <div className="mb-4 p-3 rounded-xl bg-red-950/70 border border-red-500/40 text-red-200 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {/* Progress Bar */}
-        {isRunning && (
-          <div className="w-full bg-slate-800 rounded-full h-2 mb-4 overflow-hidden">
-            <div
-              className="bg-gradient-to-r from-pink-500 to-cyan-400 h-2 rounded-full transition-all duration-300"
-              style={{ width: `${progress}%` }}
-            />
-          </div>
-        )}
-
-        {/* Start Button */}
-        <button
-          onClick={runTest}
-          disabled={isRunning}
-          className="w-full py-3 rounded-2xl bg-gradient-to-r from-pink-600 via-purple-600 to-cyan-500 hover:opacity-95 text-white font-extrabold text-sm shadow-xl transition flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
-        >
-          {isRunning ? (
-            <>
-              <RotateCw className="w-4 h-4 animate-spin" />
-              <span>Testing Live Stream ({progress}%)...</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-4 h-4 fill-current" />
-              <span>Start Real Speed Test</span>
-            </>
+          {metrics && (
+            <div className="mb-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1 text-slate-600 dark:text-slate-300">
+              <div className="flex justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Duration &amp; Volume:</span>
+                <span className="font-mono tabular-nums">
+                  {metrics.durationSec}s &bull; {(metrics.bytesTransferred / (1024 * 1024)).toFixed(2)} MB
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500 dark:text-slate-400">VPN vs External RTT:</span>
+                <span className="font-mono tabular-nums">
+                  {metrics.vpnLatencyMs !== null ? `${metrics.vpnLatencyMs} ms` : '--'} vs{' '}
+                  {metrics.externalLatencyMs !== null ? `${metrics.externalLatencyMs} ms` : '--'}
+                </span>
+              </div>
+            </div>
           )}
-        </button>
+
+          {errorMsg && (
+            <div className="mb-3 p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200 text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {isRunning && (
+            <div className="mb-3 space-y-1.5">
+              <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>{phaseLabel}</span>
+                <span className="font-mono tabular-nums">{progress}%</span>
+              </div>
+              <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                <div
+                  className="bg-gradient-to-r from-pink-500 to-emerald-400 h-2 rounded-full transition-all duration-200"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              onClick={runTest}
+              disabled={isRunning}
+              className="flex-1 py-3 rounded-xl bg-gradient-to-r from-pink-600 to-fuchsia-600 hover:opacity-95 text-white font-bold text-sm shadow-lg transition flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50 cursor-pointer"
+            >
+              {isRunning ? (
+                <>
+                  <RotateCw className="w-4 h-4 animate-spin" />
+                  <span>Testing ({progress}%)...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>{metrics ? 'Run Speed Test Again' : 'Start Real Speed Test'}</span>
+                </>
+              )}
+            </button>
+
+            {isRunning && (
+              <button
+                onClick={cancelRunningTest}
+                className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

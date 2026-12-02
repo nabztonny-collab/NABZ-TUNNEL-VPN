@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { X, Apple, Download, QrCode, Wifi, Smartphone, Check, Copy, ExternalLink, ShieldCheck } from 'lucide-react';
+import { X, Apple, Download, QrCode, Wifi, Smartphone, Check, Copy, ShieldCheck } from 'lucide-react';
 import { VPNServer, NetworkPayload } from '../types/vpn';
-import { 
-  generateAppleMobileConfig, 
-  generateWireGuardConfig, 
-  generateTunnelUri, 
-  generateQrDataUrl, 
-  triggerDownload 
+import {
+  generateAppleMobileConfig,
+  generateWireGuardConfig,
+  generateTunnelUri,
+  generateQrDataUrl,
+  triggerDownload,
 } from '../utils/appleProfileGenerator';
 
 interface AppleSetupModalProps {
@@ -49,11 +49,7 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
   };
 
   const handleDownloadWireGuard = () => {
-    triggerDownload(
-      wireguardConfig,
-      `nabz_${selectedServer.id}.conf`,
-      'text/plain'
-    );
+    triggerDownload(wireguardConfig, `nabz_${selectedServer.id}.conf`, 'text/plain');
   };
 
   const handleCopy = (text: string, label: string) => {
@@ -63,41 +59,39 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden border border-slate-200 dark:bg-[#13151f] dark:text-white dark:border-slate-800">
-        
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-slate-900 via-slate-800 to-black text-white flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md">
+      <div className="w-full max-w-lg max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
-              <Apple className="w-6 h-6 fill-current" />
+            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center">
+              <Apple className="w-5 h-5 fill-current" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="font-extrabold text-base tracking-tight">Apple iOS & macOS Setup</h3>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-pink-500 text-white">
+                <h3 className="font-bold text-base tracking-tight">Apple iOS &amp; macOS Setup</h3>
+                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                   Universal
                 </span>
               </div>
-              <p className="text-xs text-slate-300">Run NABZ Tunnel on iPhone, iPad & Mac</p>
+              <p className="text-xs text-slate-400">Run NABZ Tunnel on iPhone, iPad &amp; Mac</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-full text-slate-300 hover:text-white hover:bg-white/10 transition"
+            aria-label="Close Apple Setup"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#171a27] p-1.5 gap-1 text-xs">
+        <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-1.5 gap-1 text-xs">
           <button
             onClick={() => setActiveTab('profile')}
-            className={`flex-1 py-2 px-2.5 rounded-xl font-semibold transition flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-2 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'profile'
-                ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-slate-800 text-pink-600 dark:text-pink-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <Download className="w-3.5 h-3.5" />
@@ -106,10 +100,10 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
 
           <button
             onClick={() => setActiveTab('wireguard')}
-            className={`flex-1 py-2 px-2.5 rounded-xl font-semibold transition flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-2 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'wireguard'
-                ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-slate-800 text-pink-600 dark:text-pink-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <QrCode className="w-3.5 h-3.5" />
@@ -118,22 +112,22 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
 
           <button
             onClick={() => setActiveTab('hotshare')}
-            className={`flex-1 py-2 px-2.5 rounded-xl font-semibold transition flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-2 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'hotshare'
-                ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-slate-800 text-pink-600 dark:text-pink-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <Wifi className="w-3.5 h-3.5" />
-            <span>Hotshare Wi-Fi</span>
+            <span>Hotspot DNS</span>
           </button>
 
           <button
             onClick={() => setActiveTab('pwa')}
-            className={`flex-1 py-2 px-2.5 rounded-xl font-semibold transition flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-2 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'pwa'
-                ? 'bg-white dark:bg-[#202538] text-pink-600 dark:text-pink-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-white dark:bg-slate-800 text-pink-600 dark:text-pink-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
@@ -141,196 +135,121 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
           </button>
         </div>
 
-        {/* Tab Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          
-          {/* TAB 1: Direct Apple Profile */}
           {activeTab === 'profile' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-pink-500/10 border border-pink-500/20 text-xs text-pink-900 dark:text-pink-200">
-                <div className="flex items-center gap-2 font-bold mb-1 text-pink-600 dark:text-pink-400">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Native Apple Settings Integration</span>
+              <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 text-xs text-emerald-800 dark:text-emerald-200">
+                <div className="flex items-center gap-2 font-bold mb-1">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>Native Apple Encrypted DNS Integration</span>
                 </div>
-                Apple iOS does not allow raw Android APK files, but supports native <strong>.mobileconfig</strong> profiles. You can install this profile directly into iOS Settings with zero jailbreak!
+                Installs a native iOS/macOS <strong>.mobileconfig</strong> DNS-over-HTTPS profile using{' '}
+                <strong>{selectedServer.host || selectedServer.ip}</strong> directly into Apple Settings.
               </div>
 
-              <div className="bg-slate-50 dark:bg-[#1a1e2d] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500">Selected Node:</span>
+                  <span className="text-slate-500">Selected Resolver:</span>
                   <span className="font-semibold">{selectedServer.name}</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500">Optimized Tweak:</span>
+                  <span className="text-slate-500">Security Profile:</span>
                   <span className="font-semibold">{selectedPayload.name}</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-500">Target iOS:</span>
-                  <span className="font-mono text-emerald-600 dark:text-emerald-400">iOS 14 - iOS 18+</span>
+                  <span className="font-mono text-pink-600 dark:text-pink-400">iOS 14 – iOS 18+</span>
                 </div>
 
                 <button
                   onClick={handleDownloadMobileConfig}
-                  className="w-full py-3 px-4 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-bold text-sm shadow-lg shadow-pink-500/25 flex items-center justify-center gap-2 transition"
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-pink-600 to-fuchsia-600 hover:opacity-95 text-white font-bold text-sm shadow-lg flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Download Apple .mobileconfig Profile</span>
+                  <span>Download Apple DNS .mobileconfig</span>
                 </button>
-              </div>
-
-              {/* 3 Step Instruction */}
-              <div className="space-y-2.5">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  How to Install on iPhone / iPad:
-                </h4>
-                
-                <div className="space-y-2 text-xs">
-                  <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white dark:bg-[#1c2030] border border-slate-200/80 dark:border-slate-800">
-                    <span className="w-5 h-5 rounded-full bg-pink-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">1</span>
-                    <span>Tap <strong>Download Profile</strong> above in Safari. When Safari asks, tap <strong>Allow</strong>.</span>
-                  </div>
-
-                  <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white dark:bg-[#1c2030] border border-slate-200/80 dark:border-slate-800">
-                    <span className="w-5 h-5 rounded-full bg-pink-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">2</span>
-                    <span>Open iPhone <strong>Settings</strong>. You will see a new row at top: <strong>Profile Downloaded</strong>.</span>
-                  </div>
-
-                  <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white dark:bg-[#1c2030] border border-slate-200/80 dark:border-slate-800">
-                    <span className="w-5 h-5 rounded-full bg-pink-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">3</span>
-                    <span>Tap <strong>Install</strong> (enter your device passcode). Now flip the <strong>VPN toggle</strong> ON anytime!</span>
-                  </div>
-                </div>
               </div>
             </div>
           )}
 
-          {/* TAB 2: WireGuard / Sing-box / QR */}
           {activeTab === 'wireguard' && (
             <div className="space-y-4">
               <div className="text-xs text-slate-600 dark:text-slate-300">
-                You can import this config into free iOS App Store apps: <strong>WireGuard</strong>, <strong>Sing-box</strong>, <strong>Streisand</strong>, <strong>V2Box</strong>, or <strong>Shadowrocket</strong>.
+                Generates a WireGuard client template for the external <strong>WireGuard</strong> app. Replace placeholder keys with your own authorized server credentials before connecting.
               </div>
-
-              {/* QR Code Container */}
-              <div className="flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-[#1a1e2d] rounded-2xl border border-slate-200 dark:border-slate-800">
+              <div className="flex flex-col items-center justify-center p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700">
                 {qrCodeUrl ? (
-                  <div className="p-3 bg-white rounded-2xl shadow-md border border-slate-200">
-                    <img src={qrCodeUrl} alt="VPN QR Code" className="w-48 h-48 block" />
+                  <div className="p-3 bg-white rounded-xl shadow-md">
+                    <img src={qrCodeUrl} alt="DNS / Template QR Code" className="w-44 h-44 block" />
                   </div>
                 ) : (
-                  <div className="w-48 h-48 flex items-center justify-center text-slate-400">
+                  <div className="w-44 h-44 flex items-center justify-center text-slate-400 text-xs">
                     Generating QR...
                   </div>
                 )}
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2.5 text-center">
-                  Open <strong>WireGuard</strong> or <strong>Sing-box</strong> on your iPhone and tap <strong>Scan QR Code</strong>.
-                </p>
               </div>
-
               <div className="grid grid-cols-2 gap-2">
                 <button
                   onClick={handleDownloadWireGuard}
-                  className="py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download .conf</span>
                 </button>
-
                 <button
                   onClick={() => handleCopy(tunnelUri, 'uri')}
-                  className="py-2.5 px-3 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
+                  className="py-2.5 px-3 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
                 >
                   {copied === 'uri' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied === 'uri' ? 'URI Copied!' : 'Copy Tunnel URI'}</span>
+                  <span>{copied === 'uri' ? 'Copied!' : 'Copy DoH URI'}</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* TAB 3: Hotshare Wi-Fi Tethering */}
           {activeTab === 'hotshare' && (
-            <div className="space-y-4">
-              <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-xs text-indigo-950 dark:text-indigo-200">
-                <div className="font-bold flex items-center gap-1.5 mb-1 text-indigo-600 dark:text-indigo-400">
-                  <Wifi className="w-4 h-4" />
-                  <span>NABZ Hotshare WiFi Bridge (No iPhone Config Needed)</span>
-                </div>
-                Connect your Android phone to NABZ Tunnel VPN, turn on Hotspot, and your Apple iPhone gets full unthrottled tunnel internet via the local HTTP Proxy bridge!
+            <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/40 text-xs text-blue-900 dark:text-blue-200">
+              <div className="font-bold flex items-center gap-1.5 mb-1">
+                <Wifi className="w-4 h-4" />
+                <span>Tethered iPhone Encrypted DNS</span>
               </div>
-
-              <div className="bg-slate-50 dark:bg-[#1a1e2d] p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-                <div className="font-bold text-slate-800 dark:text-slate-200">iPhone Wi-Fi Proxy Configuration:</div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="p-2.5 rounded-xl bg-white dark:bg-[#202538] border border-slate-200 dark:border-slate-700">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Server / IP</span>
-                    <span className="font-mono font-bold text-sm">192.168.43.1</span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-white dark:bg-[#202538] border border-slate-200 dark:border-slate-700">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Port</span>
-                    <span className="font-mono font-bold text-sm">8080</span>
-                  </div>
-                </div>
-
-                <ol className="list-decimal pl-4 space-y-1.5 text-slate-600 dark:text-slate-300">
-                  <li>On iPhone, go to <strong>Settings &gt; Wi-Fi</strong>.</li>
-                  <li>Connect to your Android Phone's Hotspot network.</li>
-                  <li>Tap the blue <strong>(i) info button</strong> next to the Wi-Fi network.</li>
-                  <li>Scroll to the bottom, tap <strong>Configure Proxy &gt; Manual</strong>.</li>
-                  <li>Enter Server: <code className="bg-slate-200 dark:bg-slate-700 px-1 rounded">192.168.43.1</code> and Port: <code className="bg-slate-200 dark:bg-slate-700 px-1 rounded">8080</code>.</li>
-                  <li>Tap <strong>Save</strong>. Your iPhone is now 100% tunneled through NABZ!</li>
-                </ol>
-              </div>
+              Because Android does not automatically route hotspot client packets through non-root VpnService TUN interfaces, install the Apple Encrypted DNS profile on your iPhone so hotspot traffic remains DNS-protected.
             </div>
           )}
 
-          {/* TAB 4: Install Web App */}
           {activeTab === 'pwa' && (
-            <div className="space-y-4">
-              <div className="text-xs text-slate-600 dark:text-slate-300">
-                You can run this exact NABZ TUNNEL VPN application directly on iPhone Safari as a standalone app with full offline support and instant launcher icon.
-              </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1a1e2d] border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-2xl overflow-hidden bg-white shadow-md shrink-0">
-                    <img
-                      src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
-                      alt="NABZ Logo"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-slate-900 dark:text-white">NABZ TUNNEL Web App</h4>
-                    <p className="text-slate-500">Cross-Platform PWA v19.0.67</p>
-                  </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 text-xs">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-900 border border-slate-700 shrink-0">
+                  <img
+                    src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+                    alt="NABZ Logo"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
-
-                <div className="border-t border-slate-200 dark:border-slate-700/60 pt-3 space-y-2">
-                  <p className="font-medium text-slate-800 dark:text-slate-200">Steps to install on Apple Safari:</p>
-                  <ol className="list-decimal pl-4 space-y-1 text-slate-600 dark:text-slate-400">
-                    <li>Open this URL in <strong>Safari</strong> on your iPhone or iPad.</li>
-                    <li>Tap the <strong>Share</strong> button (box with upward arrow) at bottom of screen.</li>
-                    <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-                    <li>Tap <strong>Add</strong> at top right corner.</li>
-                  </ol>
+                <div>
+                  <h4 className="font-bold text-slate-900 dark:text-white">NABZ TUNNEL Web App</h4>
+                  <p className="text-slate-500 font-mono">Cross-Platform PWA v19.0.71</p>
                 </div>
               </div>
+              <ol className="list-decimal pl-4 space-y-1 text-slate-600 dark:text-slate-400">
+                <li>Open this URL in <strong>Safari</strong> on iPhone or iPad.</li>
+                <li>Tap <strong>Share</strong> at the bottom of Safari.</li>
+                <li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+              </ol>
             </div>
           )}
-
         </div>
 
-        {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#171a27] flex items-center justify-between text-xs">
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-xs">
           <span className="text-slate-500">Works on iOS 14 through iOS 18+</span>
           <button
             onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white font-semibold hover:bg-slate-300 dark:hover:bg-slate-600 transition"
+            className="px-4 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 text-white font-semibold hover:opacity-90 transition cursor-pointer"
           >
             Done
           </button>
         </div>
-
       </div>
     </div>
   );

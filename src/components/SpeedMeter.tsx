@@ -1,138 +1,127 @@
-import React from 'react';
-import { ConnectionState, TunnelProtocol } from '../types/vpn';
-import { Cloud, ArrowDown, ArrowUp } from 'lucide-react';
+import React, { useId } from 'react';
+import type { ConnectionState, ConnectivityClassification } from '../types/vpn';
 
 interface SpeedMeterProps {
+  downBps: number;
+  upBps: number;
+  protocol: string;
   status: ConnectionState;
-  protocol: TunnelProtocol;
-  downSpeed: number; // in bytes per sec
-  upSpeed: number;   // in bytes per sec
+  networkClass?: ConnectivityClassification;
 }
 
-export const SpeedMeter: React.FC<SpeedMeterProps> = ({
-  status,
-  protocol,
-  downSpeed,
-  upSpeed,
+function formatRate(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return '0.0 B/s';
+  if (bps < 1024) return `${bps.toFixed(1)} B/s`;
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
+}
+
+const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> = ({
+  direction,
+  active,
 }) => {
-  const formatSpeed = (bytes: number): string => {
-    if (bytes === 0) return '0.0 B/s';
-    if (bytes < 1024) return `${bytes.toFixed(0)} B/s`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB/s`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB/s`;
-  };
-
-  const getStatusDisplay = () => {
-    switch (status) {
-      case 'disconnected':
-        return {
-          title: protocol,
-          subtitle: 'Disconnected',
-          color: 'text-[#22c55e]', // Matches screenshot green Disconnected / Connected
-        };
-      case 'resolving_dns':
-        return {
-          title: protocol,
-          subtitle: 'Resolving DNS...',
-          color: 'text-amber-300 animate-pulse',
-        };
-      case 'injecting_payload':
-        return {
-          title: protocol,
-          subtitle: 'Injecting Payload...',
-          color: 'text-cyan-300 animate-pulse',
-        };
-      case 'tls_handshake':
-        return {
-          title: protocol,
-          subtitle: 'TLS Handshake...',
-          color: 'text-purple-300 animate-pulse',
-        };
-      case 'authenticating':
-        return {
-          title: protocol,
-          subtitle: 'Authenticating...',
-          color: 'text-yellow-300 animate-pulse',
-        };
-      case 'connecting':
-        return {
-          title: protocol,
-          subtitle: 'Connecting...',
-          color: 'text-cyan-300 animate-pulse',
-        };
-      case 'disconnecting':
-        return {
-          title: protocol,
-          subtitle: 'Disconnecting...',
-          color: 'text-amber-400 animate-pulse',
-        };
-      case 'error':
-        return {
-          title: protocol,
-          subtitle: 'Connection Failed',
-          color: 'text-red-400 font-bold',
-        };
-      case 'connected':
-        return {
-          title: protocol,
-          subtitle: 'Connected',
-          color: 'text-[#22c55e] font-black tracking-wide',
-        };
-      case 'reconnecting':
-        return {
-          title: protocol,
-          subtitle: 'Reconnecting...',
-          color: 'text-red-400 animate-pulse',
-        };
-      default:
-        return {
-          title: protocol,
-          subtitle: 'Disconnected',
-          color: 'text-[#22c55e]',
-        };
-    }
-  };
-
-  const statusInfo = getStatusDisplay();
+  const uid = useId().replace(/:/g, '');
+  const maskId = `nabz-cloud-${direction}-${uid}`;
+  const arrowD =
+    direction === 'down'
+      ? 'M14.5 11.2v5.4h-2.1l3.6 3.7 3.6-3.7h-2.1v-5.4h-3z'
+      : 'M14.5 20.3v-5.4h-2.1l3.6-3.7 3.6 3.7h-2.1v5.4h-3z';
 
   return (
-    <div className="w-full flex items-center justify-between px-3 sm:px-5 py-0.5 select-none">
-      {/* 1. Download Speed (Left) */}
-      <div className="flex items-center gap-1.5 shrink-0 min-w-[76px]">
-        <div className="relative">
-          <Cloud className="w-6 h-6 text-white fill-white/90 drop-shadow-sm" />
-          <ArrowDown className={`w-3 h-3 absolute inset-0 m-auto text-[#df007a] stroke-[3.5] ${
-            status === 'connected' ? 'animate-bounce' : ''
-          }`} />
-        </div>
-        <span className="font-black text-xs sm:text-sm tracking-tight font-sans text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.5)]">
-          {formatSpeed(downSpeed)}
-        </span>
+    <svg
+      viewBox="0 0 32 24"
+      className="w-7 h-5 shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={`${maskId}-grad`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="72%" stopColor="#f1f5f9" />
+          <stop offset="100%" stopColor="#cbd5e1" />
+        </linearGradient>
+        <mask id={maskId}>
+          <rect x="0" y="0" width="32" height="24" fill="white" />
+          <g className={active ? (direction === 'down' ? 'animate-arrow-down' : 'animate-arrow-up') : ''}>
+            {active && (
+              <animateTransform
+                attributeName="transform"
+                type="translate"
+                values={direction === 'down' ? '0 -2.2; 0 2.5; 0 -2.2' : '0 2.4; 0 -2.3; 0 2.4'}
+                dur="0.95s"
+                repeatCount="indefinite"
+              />
+            )}
+            <path d={arrowD} fill="black" />
+          </g>
+        </mask>
+      </defs>
+      <path
+        d="M9.5 21.5h13.8c3.1 0 5.7-2.4 5.7-5.5 0-2.7-1.9-4.9-4.5-5.4-.7-4-4.2-7.1-8.5-7.1-3.8 0-7 2.4-8.1 5.9-.3-.1-.7-.1-1-.1-3.1 0-5.6 2.5-5.6 5.6 0 3.4 2.8 6.6 8.2 6.6z"
+        fill={`url(#${maskId}-grad)`}
+        mask={`url(#${maskId})`}
+      />
+    </svg>
+  );
+};
+
+export const SpeedMeter: React.FC<SpeedMeterProps> = ({
+  downBps,
+  upBps,
+  protocol,
+  status,
+}) => {
+  const isConnecting =
+    status === 'connecting' ||
+    status === 'resolving_dns' ||
+    status === 'injecting_payload' ||
+    status === 'tls_handshake' ||
+    status === 'authenticating' ||
+    status === 'reconnecting';
+
+  const isConnected = status === 'connected';
+
+  const statusLabel = isConnected
+    ? 'Connected'
+    : status === 'reconnecting'
+    ? 'Reconnecting...'
+    : isConnecting
+    ? 'Connecting...'
+    : status === 'error'
+    ? 'Error'
+    : 'Disconnected';
+
+  const statusClass = isConnected
+    ? 'text-[#27e23d]'
+    : isConnecting
+    ? 'text-amber-300'
+    : status === 'error'
+    ? 'text-rose-200'
+    : 'text-white/95';
+
+  return (
+    <div className="w-full text-center text-white select-none">
+      <div className="text-[13px] font-semibold text-white/95 tracking-wide drop-shadow-xs">
+        {protocol}
       </div>
 
-      {/* 2. Center Status (Protocol & Connected / Disconnected matching screenshot) */}
-      <div className="text-center px-2 flex-1">
-        <div className="text-[11px] sm:text-xs font-extrabold text-white tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)] leading-tight">
-          {statusInfo.title}
+      <div className="flex items-center justify-between gap-2 px-2 mt-0.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <ShadedCloudIcon direction="down" active={isConnected} />
+          <span className="text-xs font-semibold tabular-nums whitespace-nowrap">
+            {formatRate(downBps)}
+          </span>
         </div>
-        <div 
-          className={`text-sm sm:text-base font-black leading-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)] ${statusInfo.color}`}
-        >
-          {statusInfo.subtitle}
-        </div>
-      </div>
 
-      {/* 3. Upload Speed (Right) */}
-      <div className="flex items-center gap-1.5 shrink-0 min-w-[76px] justify-end">
-        <div className="relative">
-          <Cloud className="w-6 h-6 text-white fill-white/90 drop-shadow-sm" />
-          <ArrowUp className={`w-3 h-3 absolute inset-0 m-auto text-[#df007a] stroke-[3.5] ${
-            status === 'connected' ? 'animate-bounce' : ''
-          }`} />
-        </div>
-        <span className="font-black text-xs sm:text-sm tracking-tight font-sans text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.5)]">
-          {formatSpeed(upSpeed)}
+        <span className={`text-[21px] font-extrabold tracking-tight leading-none ${statusClass}`}>
+          {statusLabel}
         </span>
+
+        <div className="flex items-center gap-1.5 min-w-0 justify-end">
+          <ShadedCloudIcon direction="up" active={isConnected} />
+          <span className="text-xs font-semibold tabular-nums whitespace-nowrap">
+            {formatRate(upBps)}
+          </span>
+        </div>
       </div>
     </div>
   );

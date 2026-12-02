@@ -29,26 +29,26 @@ class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0d0f17] text-white flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-pink-500/40 shadow-lg mb-4 bg-white">
+        <div className="min-h-screen bg-[#111827] text-white flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-pink-500/60 shadow-lg mb-4 bg-slate-900">
             <img
               src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
               alt="NABZ Logo"
               className="w-full h-full object-cover"
             />
           </div>
-          <h2 className="text-xl font-bold mb-2">NABZ TUNNEL VPN</h2>
-          <p className="text-sm text-slate-400 max-w-sm mb-5">
-            The application encountered a reload event. Tap below to resume the tunnel.
+          <h2 className="text-xl font-bold tracking-tight mb-2">NABZ TUNNEL VPN</h2>
+          <p className="text-sm text-slate-300 max-w-sm mb-5">
+            The interface encountered a reload event. Tap below to restore the control panel.
           </p>
           <button
             onClick={() => {
               this.setState({ hasError: false, error: null });
               window.location.reload();
             }}
-            className="px-5 py-2.5 rounded-xl bg-pink-600 hover:bg-pink-700 text-white font-bold text-xs shadow-lg transition"
+            className="px-5 py-2.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs shadow-lg transition cursor-pointer"
           >
-            Reload App
+            Reload Interface
           </button>
         </div>
       );
