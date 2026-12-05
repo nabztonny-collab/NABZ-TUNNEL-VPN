@@ -63,6 +63,18 @@ describe('Security, SSRF & Network Utilities', () => {
       ok: true,
       origin: 'https://nabz-app-xyz.run.app',
     });
+    assert.deepEqual(validateUpdateOriginInput('https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN/'), {
+      ok: true,
+      origin: 'https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN',
+    });
+    assert.deepEqual(
+      validateUpdateOriginInput('https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN/updates/manifest.json'),
+      {
+        ok: true,
+        origin: 'https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN',
+      }
+    );
+    assert.equal(validateUpdateOriginInput('https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN/../secret').ok, false);
     assert.equal(validateUpdateOriginInput('http://nabz-app-xyz.run.app').ok, false);
     assert.equal(validateUpdateOriginInput('https://127.0.0.1').ok, false);
     assert.equal(validateUpdateOriginInput('https://169.254.169.254').ok, false);
@@ -318,13 +330,13 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const gwData = await gwRes.json();
     assert.equal(gwData.gateways.length, 5);
 
-    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.19 / 190081 with CORS header and valid configBundle
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.20 / 190082 with CORS header and valid configBundle
     const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '10.0.19');
-    assert.equal(manifest.latestVersionCode, 190081);
+    assert.equal(manifest.latestVersion, '10.0.20');
+    assert.equal(manifest.latestVersionCode, 190082);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
     assert.equal(validateConfigBundle(manifest.configBundle).ok, true);
 

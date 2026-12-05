@@ -116,8 +116,8 @@ def compile_real_apk(source_zip_path: str):
         "--java", str(gen_java),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
-        "--version-code", "190081",
-        "--version-name", "10.0.19",
+        "--version-code", "190082",
+        "--version-name", "10.0.20",
         str(res_zip),
     ])
 
@@ -223,20 +223,27 @@ def compile_real_apk(source_zip_path: str):
     if cert_sha256:
         Path("public/nabz-signing-cert.sha256").write_text(cert_sha256 + "\n", encoding="utf-8")
         print(f"Exported APK Signing Cert SHA-256: {cert_sha256}")
+    updates_dir = Path("updates")
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(final_apk, updates_dir / "latest.apk")
     print(f"Compiled & Signed Real Android APK: {final_apk} ({final_apk.stat().st_size} bytes)")
 
 
-DEFAULT_FALLBACK_UPDATE_ORIGIN = "https://ais-pre-unxaxkfjnh3ufcbpihxsnu-717842330749.europe-west2.run.app"
+DEFAULT_FALLBACK_UPDATE_ORIGIN = "https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN"
 
 
 def resolve_configured_update_origin() -> str:
     raw = (os.environ.get("NABZ_UPDATE_ORIGIN") or os.environ.get("VITE_UPDATE_ORIGIN") or "").strip()
     if not raw:
         return DEFAULT_FALLBACK_UPDATE_ORIGIN
+    if ".." in raw or "\\" in raw:
+        raise ValueError("Invalid path in NABZ_UPDATE_ORIGIN")
     with_scheme = raw if "://" in raw else f"https://{raw}"
     parsed = urlparse(with_scheme)
     if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
         raise ValueError("NABZ_UPDATE_ORIGIN must be a valid public HTTPS origin without credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("NABZ_UPDATE_ORIGIN cannot include query strings or fragments")
     host = (parsed.hostname or "").strip().lower()
     if not host or host == "localhost" or host.endswith(".local") or host.endswith(".internal"):
         raise ValueError("NABZ_UPDATE_ORIGIN cannot point to a local or internal host")
@@ -250,7 +257,11 @@ def resolve_configured_update_origin() -> str:
     port = parsed.port
     if port is not None and port != 443 and (port < 1024 or port > 65535):
         raise ValueError("Invalid port in NABZ_UPDATE_ORIGIN")
-    return f"https://{host}:{port}" if (port is not None and port != 443) else f"https://{host}"
+    clean_path = (parsed.path or "").rstrip("/")
+    if ".." in clean_path or "\\" in clean_path:
+        raise ValueError("Invalid path in NABZ_UPDATE_ORIGIN")
+    base = f"https://{host}:{port}" if (port is not None and port != 443) else f"https://{host}"
+    return f"{base}{clean_path}" if clean_path else base
 
 
 def create_source_zip(expected_cert_sha256: str = ""):
@@ -339,8 +350,8 @@ android {
         applicationId = "com.nabz.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 190081
-        versionName = "10.0.19"
+        versionCode = 190082
+        versionName = "10.0.20"
     }
 
     compileOptions {
@@ -1240,7 +1251,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = true
                         connectTimeout = 7000
                         readTimeout = 10000
-                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.19")
+                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.20")
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -1466,7 +1477,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = false
                         connectTimeout = 6000
                         readTimeout = 8000
-                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.19")
+                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.20")
                         setRequestProperty("Accept", "application/json, text/plain, text/html;q=0.8")
                     }
                     val statusCode = conn.responseCode
@@ -1647,7 +1658,7 @@ class MainActivity : Activity() {
                         setRequestProperty("Accept", "application/json, text/plain")
                         setRequestProperty("Cache-Control", "no-store")
                         setRequestProperty("Connection", "close")
-                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.19")
+                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.20")
                     }
                     val code = conn.responseCode
                     if (code in 300..399) {
@@ -1791,9 +1802,9 @@ class MainActivity : Activity() {
                 }
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
-                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.19") < 0)) {
+                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.20") < 0)) {
                     prefs.edit().remove("active_config_json").remove("active_config_version").apply()
-                    storedVer = "10.0.19"
+                    storedVer = "10.0.20"
                 }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
@@ -1801,7 +1812,7 @@ class MainActivity : Activity() {
                     true
                 }
                 JSONObject().apply {
-                    put("versionName", info.versionName ?: "10.0.19")
+                    put("versionName", info.versionName ?: "10.0.20")
                     put("versionCode", vCode)
                     put("packageName", packageName)
                     put("minSdk", 26)
@@ -1814,8 +1825,8 @@ class MainActivity : Activity() {
                 }.toString()
             } catch (_: Exception) {
                 JSONObject().apply {
-                    put("versionName", "10.0.19")
-                    put("versionCode", 190081L)
+                    put("versionName", "10.0.20")
+                    put("versionCode", 190082L)
                     put("packageName", packageName)
                 }.toString()
             }
@@ -1825,7 +1836,7 @@ class MainActivity : Activity() {
         fun getStoredConfig(): String {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
             val storedVer = prefs.getString("active_config_version", "") ?: ""
-            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.19") < 0)) {
+            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.20") < 0)) {
                 prefs.edit().remove("active_config_json").remove("active_config_version").apply()
                 return ""
             }
@@ -1850,8 +1861,8 @@ class MainActivity : Activity() {
                 val latestCode = manifest.optLong("latestVersionCode", 0L)
                 val configVer = manifest.optString("configVersion", "").trim()
                 val rawStored = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString("active_config_version", "10.0.19") ?: "10.0.19"
-                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.19") < 0) "10.0.19" else rawStored
+                    .getString("active_config_version", "10.0.20") ?: "10.0.20"
+                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.20") < 0) "10.0.20" else rawStored
                 val hasApkUpdate = latestCode > installedCode
                 val hasCfgUpdate = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
                 if (!hasApkUpdate && !hasCfgUpdate) return
@@ -1902,7 +1913,7 @@ class MainActivity : Activity() {
         }
 
         private fun fetchRemoteManifestOnly(originUrl: String): JSONObject {
-            val candidates = listOf("/updates/manifest.json", "/api/updates/manifest", "/update-manifest.json")
+            val candidates = listOf("/updates/manifest.json", "/public/update-manifest.json", "/api/updates/manifest", "/update-manifest.json")
             var lastErr: Exception? = null
             for (suffix in candidates) {
                 try {
@@ -1917,7 +1928,7 @@ class MainActivity : Activity() {
         }
 
         private fun fetchManifestWithFallback(originUrl: String): Pair<JSONObject, String> {
-            val candidates = listOf("/updates/manifest.json", "/api/updates/manifest", "/update-manifest.json")
+            val candidates = listOf("/updates/manifest.json", "/public/update-manifest.json", "/api/updates/manifest", "/update-manifest.json")
             var lastErr: Exception? = null
             for (suffix in candidates) {
                 try {
@@ -1948,7 +1959,7 @@ class MainActivity : Activity() {
                     }
                     reply.put("ok", true)
                     reply.put("source", "remote")
-                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.19")
+                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.20")
                     reply.put("installedVersionCode", installedCode)
                     reply.put("ownSigningCertSha256", getOwnSigningCertSha256())
                     reply.put("manifest", manifest)
@@ -1982,7 +1993,7 @@ class MainActivity : Activity() {
                         editor.putString("backup_config_json", previousConfig)
                     }
                     editor.putString("active_config_json", bundle.toString())
-                    editor.putString("active_config_version", bundle.optString("version", "10.0.19"))
+                    editor.putString("active_config_version", bundle.optString("version", "10.0.20"))
                     editor.putString("last_config_updated_at", updatedAt)
                     editor.apply()
 
@@ -2024,7 +2035,9 @@ class MainActivity : Activity() {
                 val reply = JSONObject()
                 var conn: HttpsURLConnection? = null
                 try {
-                    var currentUrl = resolveHttpsOriginUrl(apkUrlStr, "/updates/latest.apk")
+                    val primaryUrl = resolveHttpsOriginUrl(apkUrlStr, "/updates/latest.apk")
+                    val fallbackUrl = resolveHttpsOriginUrl("/public/nabz-tunnel-vpn.apk", "")
+                    val urlCandidates = if (primaryUrl.toString() == fallbackUrl.toString()) listOf(primaryUrl) else listOf(primaryUrl, fallbackUrl)
                     val updatesDir = File(filesDir, "updates")
                     if (!updatesDir.exists()) updatesDir.mkdirs()
                     val tempApk = File(updatesDir, "nabz-update.apk.tmp")
@@ -2032,40 +2045,53 @@ class MainActivity : Activity() {
                     if (tempApk.exists()) tempApk.delete()
 
                     var activeConn: HttpsURLConnection? = null
-                    for (hop in 0 until 4) {
-                        val candidateConn = (currentUrl.openConnection() as HttpsURLConnection).apply {
-                            requestMethod = "GET"
-                            instanceFollowRedirects = false
-                            connectTimeout = 15000
-                            readTimeout = 30000
-                            setRequestProperty("Connection", "close")
-                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.19")
-                        }
-                        val code = candidateConn.responseCode
-                        if (code in 300..399) {
-                            val loc = candidateConn.getHeaderField("Location")?.trim() ?: ""
-                            try { candidateConn.disconnect() } catch (_: Exception) {}
-                            if (loc.isEmpty()) {
-                                throw IllegalStateException("Update server unavailable. Please try again later.")
+                    var lastErr: Exception? = null
+                    for (startUrl in urlCandidates) {
+                        var currentUrl = startUrl
+                        var shouldTryNextCandidate = false
+                        for (hop in 0 until 4) {
+                            val candidateConn = (currentUrl.openConnection() as HttpsURLConnection).apply {
+                                requestMethod = "GET"
+                                instanceFollowRedirects = false
+                                connectTimeout = 15000
+                                readTimeout = 30000
+                                setRequestProperty("Connection", "close")
+                                setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.20")
                             }
-                            if (isAuthGateLocationOrBody(loc)) {
+                            val code = candidateConn.responseCode
+                            if (code in 300..399) {
+                                val loc = candidateConn.getHeaderField("Location")?.trim() ?: ""
+                                try { candidateConn.disconnect() } catch (_: Exception) {}
+                                if (loc.isEmpty()) {
+                                    throw IllegalStateException("Update server unavailable. Please try again later.")
+                                }
+                                if (isAuthGateLocationOrBody(loc)) {
+                                    throw IllegalStateException(authGateGuidanceMessage())
+                                }
+                                currentUrl = resolveHttpsOriginUrl(URL(currentUrl, loc).toString(), "")
+                                continue
+                            }
+                            if (code == 404) {
+                                try { candidateConn.disconnect() } catch (_: Exception) {}
+                                lastErr = IllegalStateException(authGateGuidanceMessage())
+                                shouldTryNextCandidate = true
+                                break
+                            }
+                            if (code == 401 || code == 403) {
+                                try { candidateConn.disconnect() } catch (_: Exception) {}
                                 throw IllegalStateException(authGateGuidanceMessage())
                             }
-                            currentUrl = resolveHttpsOriginUrl(URL(currentUrl, loc).toString(), "")
-                            continue
+                            if (code !in 200..299) {
+                                try { candidateConn.disconnect() } catch (_: Exception) {}
+                                throw IllegalStateException("Update server unavailable. Please try again later.")
+                            }
+                            activeConn = candidateConn
+                            break
                         }
-                        if (code == 401 || code == 403 || code == 404) {
-                            try { candidateConn.disconnect() } catch (_: Exception) {}
-                            throw IllegalStateException(authGateGuidanceMessage())
-                        }
-                        if (code !in 200..299) {
-                            try { candidateConn.disconnect() } catch (_: Exception) {}
-                            throw IllegalStateException("Update server unavailable. Please try again later.")
-                        }
-                        activeConn = candidateConn
-                        break
+                        if (activeConn != null) break
+                        if (!shouldTryNextCandidate) break
                     }
-                    conn = activeConn ?: throw IllegalStateException("Too many redirects while downloading APK")
+                    conn = activeConn ?: throw (lastErr ?: IllegalStateException("Update server unavailable. Please try again later."))
                     val ctype = (conn.contentType ?: "").lowercase(Locale.US)
                     if (ctype.contains("text/html")) {
                         throw IllegalStateException(authGateGuidanceMessage())

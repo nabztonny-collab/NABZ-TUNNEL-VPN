@@ -21,9 +21,9 @@ import {
 } from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '10.0.19';
-const APP_VERSION_CODE = 190081;
-const CONFIG_VERSION = '10.0.19';
+const APP_VERSION = '10.0.20';
+const APP_VERSION_CODE = 190082;
+const CONFIG_VERSION = '10.0.20';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;

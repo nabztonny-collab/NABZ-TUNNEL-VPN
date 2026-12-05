@@ -37,10 +37,10 @@ import { UpdateConfigModal, compareVersions } from './components/UpdateConfigMod
 import { AppleSetupModal } from './components/AppleSetupModal';
 import { WelcomePopupModal } from './components/WelcomePopupModal';
 
-import { getEffectiveUpdateOrigin, isNativeAndroidRuntime } from './utils/updateOrigin';
+import { DEFAULT_UPDATE_ORIGIN, getEffectiveUpdateOrigin, isNativeAndroidRuntime, joinUpdateUrl } from './utils/updateOrigin';
 
-const BUNDLED_CONFIG_VERSION = '10.0.19';
-const BUNDLED_VERSION_CODE = 190081;
+const BUNDLED_CONFIG_VERSION = '10.0.20';
+const BUNDLED_VERSION_CODE = 190082;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 
@@ -511,13 +511,26 @@ export default function App() {
         }
 
         const effectiveOrigin = getEffectiveUpdateOrigin();
-        const endpoints = isNativeWebView()
-          ? [
-              `${effectiveOrigin}/updates/manifest.json`,
-              `${effectiveOrigin}/api/updates/manifest`,
-              `${effectiveOrigin}/update-manifest.json`,
-            ]
-          : ['/updates/manifest.json', '/api/updates/manifest', './update-manifest.json'];
+        const endpoints = Array.from(
+          new Set(
+            isNativeWebView()
+              ? [
+                  joinUpdateUrl(effectiveOrigin, '/updates/manifest.json'),
+                  joinUpdateUrl(effectiveOrigin, '/public/update-manifest.json'),
+                  joinUpdateUrl(effectiveOrigin, '/api/updates/manifest'),
+                  joinUpdateUrl(effectiveOrigin, '/update-manifest.json'),
+                ]
+              : [
+                  '/updates/manifest.json',
+                  '/api/updates/manifest',
+                  './updates/manifest.json',
+                  './public/update-manifest.json',
+                  './update-manifest.json',
+                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/updates/manifest.json'),
+                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/public/update-manifest.json'),
+                ]
+          )
+        );
         for (const endpoint of endpoints) {
           try {
             const r = await fetch(endpoint, { cache: 'no-store' });

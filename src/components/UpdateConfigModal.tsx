@@ -13,8 +13,10 @@ import {
 import type { ConfigBundlePayload, NetworkPayload, UpdateManifest, VPNServer } from '../types/vpn';
 import { hasConfigBundleContentChanged, validateConfigBundleBrowser } from '../utils/configValidation';
 import {
+  DEFAULT_UPDATE_ORIGIN,
   getEffectiveUpdateOrigin,
   isNativeAndroidRuntime,
+  joinUpdateUrl,
 } from '../utils/updateOrigin';
 
 interface UpdateConfigModalProps {
@@ -39,8 +41,8 @@ interface InstalledAppInfo {
   lastApkUpdatedAt?: string;
 }
 
-const WEB_DEFAULT_VERSION_CODE = 190081;
-const WEB_DEFAULT_VERSION_NAME = '10.0.19';
+const WEB_DEFAULT_VERSION_CODE = 190082;
+const WEB_DEFAULT_VERSION_NAME = '10.0.20';
 
 export function compareVersions(a: string, b: string): number {
   const pa = String(a || '0')
@@ -173,13 +175,26 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         }));
         onManifestUpdated?.(m, instCode, instName);
       } else {
-        const candidates = isNativeApk
-          ? [
-              `${activeOrigin}/updates/manifest.json`,
-              `${activeOrigin}/api/updates/manifest`,
-              `${activeOrigin}/update-manifest.json`,
-            ]
-          : ['/updates/manifest.json', '/api/updates/manifest', './update-manifest.json'];
+        const candidates = Array.from(
+          new Set(
+            isNativeApk
+              ? [
+                  joinUpdateUrl(activeOrigin, '/updates/manifest.json'),
+                  joinUpdateUrl(activeOrigin, '/public/update-manifest.json'),
+                  joinUpdateUrl(activeOrigin, '/api/updates/manifest'),
+                  joinUpdateUrl(activeOrigin, '/update-manifest.json'),
+                ]
+              : [
+                  '/updates/manifest.json',
+                  '/api/updates/manifest',
+                  './updates/manifest.json',
+                  './public/update-manifest.json',
+                  './update-manifest.json',
+                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/updates/manifest.json'),
+                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/public/update-manifest.json'),
+                ]
+          )
+        );
         let parsedManifest: UpdateManifest | null = null;
         let lastErr = 'Update server unavailable. Please try again later.';
 
@@ -302,7 +317,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
       if (hasApkUpdate) {
         if (isNativeApk && typeof bridge?.downloadAndInstallApk === 'function') {
           const apkPath = manifest.apkUrl || '/updates/latest.apk';
-          const fullApkUrl = apkPath.startsWith('https://') ? apkPath : `${activeOrigin}${apkPath}`;
+          const fullApkUrl = joinUpdateUrl(activeOrigin, apkPath);
           const expectedSha = manifest.apkSha256 || '';
           const expectedCert = manifest.signingCertSha256 || '';
 
@@ -353,7 +368,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         }
 
         const link = document.createElement('a');
-        link.href = `${activeOrigin}${manifest.apkUrl || '/updates/latest.apk'}`;
+        link.href = joinUpdateUrl(activeOrigin, manifest.apkUrl || '/updates/latest.apk');
         link.download = `nabz-tunnel-vpn-v${manifest.latestVersion}.apk`;
         document.body.appendChild(link);
         link.click();
