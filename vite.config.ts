@@ -87,7 +87,7 @@ export default defineConfig(() => {
           name: 'NABZ TUNNEL VPN Cross-Platform',
           short_name: 'NABZ VPN',
           description: 'NABZ TUNNEL VPN Android VpnService & Encrypted DNS (DoH/DoT) client by Nabz Technologies.',
-          theme_color: '#d9008f',
+          theme_color: '#ab1d96',
           background_color: '#0d0d12',
           display: 'standalone',
           start_url: '/',

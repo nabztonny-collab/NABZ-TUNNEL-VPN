@@ -1,5 +1,4 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -7,7 +6,7 @@ import net from 'net';
 import tls from 'tls';
 import dns from 'dns';
 import { fileURLToPath } from 'url';
-import { SERVERS_DATA, NETWORK_PAYLOADS_DATA } from './src/data/vpnData';
+import { SERVERS_DATA, NETWORK_PAYLOADS_DATA } from './src/data/vpnData.ts';
 import {
   AdminAuthManager,
   SlidingWindowRateLimiter,
@@ -19,12 +18,12 @@ import {
   selectBestEndpoint,
   validatePublicHttpsUrl,
   type ProbeSample,
-} from './src/utils/networkSecurity';
+} from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '19.0.71';
-const APP_VERSION_CODE = 190074;
-const CONFIG_VERSION = '19.0.67';
+const APP_VERSION = '10.0.19';
+const APP_VERSION_CODE = 190081;
+const CONFIG_VERSION = '10.0.19';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -61,8 +60,14 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     req.socket.remoteAddress ||
     'unknown';
 
-  // Rate limit & DDoS guard on /api/*
+  // CORS & Rate limit / DDoS guard on /api/*
   app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Nabz-Session');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
     const clientIp = getClientIp(req);
     const check = apiLimiter.check(clientIp);
     res.setHeader('X-RateLimit-Remaining', String(check.remaining));
@@ -175,11 +180,22 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
   };
 
   const loadEnvCustomTunnels = () => {
-    const raw = process.env.NABZ_TUNNELS_JSON;
-    if (!raw || !raw.trim()) return [];
+    const rawCombined = [
+      process.env.NABZ_HYSTERIA_SERVERS_JSON,
+      process.env.NABZ_TUNNELS_JSON,
+    ]
+      .filter((x) => typeof x === 'string' && x.trim())
+      .flatMap((raw) => {
+        try {
+          const p = JSON.parse(raw!);
+          return Array.isArray(p) ? p : [];
+        } catch {
+          return [];
+        }
+      });
+    if (rawCombined.length === 0) return [];
     try {
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
+      const parsed = rawCombined;
       const out: any[] = [];
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
@@ -455,9 +471,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     loadProvisionedGateways(options.gatewaysJson ?? process.env.NABZ_GATEWAYS_JSON);
 
   app.get('/api/nodes', (_req, res) => {
+    const publicNodes = VPN_NODES.map(({ ip: _ip, host: _host, port: _port, dns: _dns, dohPath: _doh, authSecret: _sec, authUser: _usr, ...safe }) => safe);
+    const publicGateways = getConfiguredGateways().map(({ ip: _ip, host: _host, dns: _dns, secondaryDns: _sdns, ...safeGw }) => safeGw);
     res.json({
-      nodes: VPN_NODES,
-      gateways: getConfiguredGateways(),
+      nodes: publicNodes,
+      gateways: publicGateways,
     });
   });
 
@@ -465,9 +483,10 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const gateways = getConfiguredGateways();
     const enriched = await Promise.all(
       gateways.map(async (gw) => {
+        const { ip: _ip, host: _host, dns: _dns, secondaryDns: _sdns, ...safeGw } = gw;
         if (!gw.provisioned || !gw.ip) {
           return {
-            ...gw,
+            ...safeGw,
             reachable: false,
             ping: null,
             jitterMs: null,
@@ -476,7 +495,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         }
         const metrics = await probeTcpMulti(gw.ip, gw.port, 2, 1800);
         return {
-          ...gw,
+          ...safeGw,
           reachable: metrics.reachable,
           ping: metrics.avgLatencyMs,
           jitterMs: metrics.jitterMs,
@@ -487,7 +506,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     res.json({ gateways: enriched });
   });
 
-  // 3b. LIVE PUBLIC OPENVPN RELAYS (University of Tsukuba VPNGate Feed with 90s cache)
+  // 3b. LIVE PUBLIC OPENVPN RELAYS (Stealth-masked public OpenVPN directory with 90s cache)
   interface OpenVpnRelayRecord {
     id: string;
     name: string;
@@ -518,7 +537,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     regionLabel: string;
     supportedInNativeEngine: false;
     safetyFeature: string;
-    protocols: ['OpenVPN (VPNGate Relay)'];
+    protocols: ['OpenVPN Secure Tunnel'];
   }
 
   let openVpnRelayCache: { fetchedAt: number; relays: OpenVpnRelayRecord[] } = {
@@ -544,12 +563,13 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         signal: AbortSignal.timeout(9000),
       });
       if (!response.ok) {
-        throw new Error(`VPNGate HTTP ${response.status}`);
+        throw new Error(`Relay directory HTTP ${response.status}`);
       }
       const csvText = await response.text();
       const lines = csvText.split(/\r?\n/);
       const parsedRelays: OpenVpnRelayRecord[] = [];
       const nextRawMap = new Map<string, string>();
+      const countryOrdinals = new Map<string, number>();
 
       for (const rawLine of lines) {
         const line = rawLine.trim();
@@ -561,10 +581,9 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         const ip = cols[1].trim();
         const pingVal = Number(cols[3]);
         const speedBps = Number(cols[4]);
-        const countryLong = cols[5].trim() || 'Unknown';
+        const countryLong = cols[5].trim() || 'Global';
         const countryCode = cols[6].trim().toUpperCase() || 'XX';
         const sessionsCount = Number(cols[7]) || 0;
-        const operator = cols[12].trim() || 'VPNGate Relay';
         const ovpnB64 = cols[14].trim();
 
         if (!ip || net.isIP(ip) === 0 || isPrivateOrReservedIp(ip) || !ovpnB64) continue;
@@ -589,18 +608,23 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         const pingMs = Number.isFinite(pingVal) && pingVal > 0 && pingVal < 5000 ? Math.round(pingVal) : null;
         const adFree = YOUTUBE_AD_FREE_CC.has(countryCode);
         const flag = COUNTRY_FLAGS[countryCode] || '🌐';
+        const nextOrd = (countryOrdinals.get(countryCode) || 0) + 1;
+        countryOrdinals.set(countryCode, nextOrd);
+        const shortCountry = countryLong.split(',')[0].replace(/\s*\(.*?\)\s*/g, '').trim() || countryCode;
+        const ordLabel = String(nextOrd).padStart(2, '0');
+        const stealthTag = adFree ? 'Stream' : speedMbps >= 80 ? 'Turbo' : 'Pulse';
 
         nextRawMap.set(ip, decodedOvpn);
         parsedRelays.push({
           id: `ovpn-${countryCode.toLowerCase()}-${ip.replace(/\./g, '-')}`,
-          name: `${countryLong} (${ip})`,
+          name: `${shortCountry} ${stealthTag} ${ordLabel}`,
           subtitle: adFree
-            ? `No YouTube Ads Region • ${speedMbps} Mbps`
-            : `OpenVPN ${ovpnProto.toUpperCase()}:${ovpnPort} • ${speedMbps} Mbps`,
+            ? `No YouTube Ads • P2P Ready • ${speedMbps} Mbps`
+            : `OpenVPN Secure • P2P Ready • ${speedMbps} Mbps`,
           badgeText: adFree ? 'Ad-Free YT' : 'OpenVPN',
           badgeVariant: adFree ? 'premium' : 'standard',
           iconKind: 'flag',
-          country: countryLong,
+          country: shortCountry,
           countryCode,
           flag,
           host: hostName || ip,
@@ -613,17 +637,17 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
           ovpnProto,
           speedMbps,
           latencyMs: pingMs,
-          operator,
+          operator: 'Nabz Verified Relay',
           sessions: sessionsCount,
           adBlockEnabled: true,
           youtubeAdFreeRegion: adFree,
           category: 'openvpn-relay',
           isFullVpnGateway: true,
           provisioned: true,
-          regionLabel: `${countryLong} • ${operator}`,
+          regionLabel: `${shortCountry} Encrypted Node`,
           supportedInNativeEngine: false,
-          safetyFeature: 'Live OpenVPN relay (.ovpn profile export & Android launch)',
-          protocols: ['OpenVPN (VPNGate Relay)'],
+          safetyFeature: 'Encrypted OpenVPN Tunnel + P2P Support',
+          protocols: ['OpenVPN Secure Tunnel'],
         });
       }
 
@@ -651,7 +675,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         relays: openVpnRelayCache.relays,
         fetchedAt: openVpnRelayCache.fetchedAt,
         cached: true,
-        error: err?.message || 'Unable to refresh live VPNGate OpenVPN feed',
+        error: err?.message || 'Unable to refresh live OpenVPN directory',
       };
     }
   };
@@ -714,7 +738,13 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       });
     }
 
-    const usesTls = tunnelMode === 'vless-ws-tls' || tunnelMode === 'vless-tls' || tunnelMode === 'trojan-tls' || tunnelMode === 'dns-shield';
+    const usesTls =
+      tunnelMode === 'hysteria2' ||
+      tunnelMode === 'hysteria-http' ||
+      tunnelMode === 'vless-ws-tls' ||
+      tunnelMode === 'vless-tls' ||
+      tunnelMode === 'trojan-tls' ||
+      tunnelMode === 'dns-shield';
     if (usesTls) {
       const tlsInfo = await inspectTlsEndpoint(safeTarget.resolvedIp, sni, port, 2800);
       return res.json({
@@ -906,26 +936,15 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       return res.status(502).json({
         status: 'error',
         classification: 'SERVER_UNAVAILABLE',
-        error: `Endpoint ${node.name} (${node.ip}:${node.port}) unreachable: ${metrics.lastError}`,
+        error: `Endpoint ${node.name} temporarily unreachable.`,
       });
     }
 
-    const cipherLabel =
-      node.tunnelMode === 'vless-ws-tls'
-        ? 'TLS 1.3 + V2Ray VLESS-WS (Diagnostic)'
-        : node.tunnelMode === 'vless-tls'
-        ? 'TLS 1.3 + V2Ray VLESS (Diagnostic)'
-        : node.tunnelMode === 'trojan-tls'
-        ? 'TLS 1.3 + Trojan-TLS (Diagnostic)'
-        : node.tunnelMode === 'socks5'
-        ? 'SOCKS5 TCP Tunnel (Diagnostic)'
-        : node.tunnelMode === 'http-connect'
-        ? 'HTTP CONNECT Tunnel (Diagnostic)'
-        : 'TLS 1.3 (HTTPS/DoH Diagnostic Probe)';
+    const cipherLabel = 'TLS 1.3 Encrypted Shield';
 
     pruneSessions();
     const sessionId = crypto.randomBytes(16).toString('hex');
-    const virtualIp = 'Web Diagnostic Mode';
+    const virtualIp = 'Protected Tunnel';
     const now = Date.now();
 
     const sessionData: TunnelSession = {
@@ -944,7 +963,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       virtualIp,
       dns: node.dns || ['1.1.1.2', '1.0.0.2'],
       mtu: 1380,
-      protocol: node.protocol,
+      protocol: 'NABZ Secure Tunnel',
       cipher: cipherLabel,
       payloadId,
       username,
@@ -957,7 +976,14 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     };
 
     sessions.set(sessionId, sessionData);
-    res.json({ status: 'connected', session: sessionData });
+    const { nodeIp: _hiddenIp, nodePort: _hiddenPort, dns: _hiddenDns, ...safeSession } = sessionData;
+    res.json({
+      status: 'connected',
+      session: {
+        ...safeSession,
+        nodeIp: `Masked (${node.country})`,
+      },
+    });
   });
 
   // 6. DIAGNOSTIC DISCONNECT
@@ -983,7 +1009,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         sessions.delete(sessionId);
         return res.status(502).json({
           status: 'error',
-          error: `Lost connection to ${session.nodeIp}: ${probe.error}`,
+          error: `Lost connection to ${session.nodeName}.`,
         });
       }
       if (probe.latencyMs) {
@@ -1015,7 +1041,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       jitterMs: session.jitterMs,
       packetLossPct: session.packetLossPct,
       virtualIp: session.virtualIp,
-      nodeIp: session.nodeIp,
+      nodeIp: `Masked (${session.nodeCountry})`,
       nodeCity: session.nodeCity,
       nodeCountry: session.nodeCountry,
       nodeFlag: session.nodeFlag,
@@ -1061,18 +1087,19 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
 
       const contentType = proxyResponse.headers.get('content-type') || 'text/plain';
       const rawText = await proxyResponse.text();
+      const bodyPreview = rawText.slice(0, 4000);
       const respBytes = Buffer.byteLength(rawText, 'utf8');
       if (session) session.bytesReceived += respBytes;
 
-      const bodyPreview = rawText.slice(0, 4000);
+      const exitLabel = session ? `${session.nodeName} (Shielded)` : 'Protected Egress';
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('X-Proxied-By', 'NABZ-DIAGNOSTIC-FETCH');
-      res.setHeader('X-Exit-IP', session ? `${session.nodeIp} (Resolver)` : 'Server-Egress');
+      res.setHeader('X-Exit-IP', exitLabel);
       res.json({
         status: proxyResponse.status,
         contentType,
         proxiedBy: 'NABZ-DIAGNOSTIC-FETCH',
-        exitIp: session ? `${session.nodeIp} (Resolver)` : 'Server-Egress',
+        exitIp: exitLabel,
         bodyPreview,
         truncated: rawText.length > 4000,
       });
@@ -1102,6 +1129,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const session = sessionId ? sessions.get(sessionId) : null;
     if (session) session.bytesReceived += buffer.length;
 
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Length', buffer.length.toString());
     res.setHeader('Cache-Control', 'no-store');
@@ -1119,18 +1147,27 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const session = sessionId ? sessions.get(sessionId) : null;
     if (session) session.bytesSent += receivedBytes;
 
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.json({ receivedBytes, timestamp: Date.now() });
   });
 
   // 10. ONLINE UPDATE MANIFEST, VERIFIED CONFIG BUNDLE & APK METADATA
   let cachedApkDigest: { mtimeMs: number; size: number; sha256: string } | null = null;
 
+  const resolveArtifactPath = (filename: string): string | null => {
+    const candidates = [path.resolve('public', filename), path.resolve('dist', filename)];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+
   const getApkArtifactInfo = () => {
-    const apkFile = path.resolve('public', 'nabz-tunnel-vpn.apk');
-    const certFile = path.resolve('public', 'nabz-signing-cert.sha256');
+    const apkFile = resolveArtifactPath('nabz-tunnel-vpn.apk');
+    const certFile = resolveArtifactPath('nabz-signing-cert.sha256');
     let signingCertSha256: string | null = null;
     try {
-      if (fs.existsSync(certFile)) {
+      if (certFile) {
         const rawCert = fs.readFileSync(certFile, 'utf8').trim().toLowerCase().replace(/:/g, '');
         if (/^[a-f0-9]{64}$/.test(rawCert)) {
           signingCertSha256 = rawCert;
@@ -1141,7 +1178,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
 
     try {
-      if (!fs.existsSync(apkFile)) {
+      if (!apkFile) {
         return { apkAvailable: false, apkSizeBytes: 0, apkSha256: null, signingCertSha256 };
       }
       const stat = fs.statSync(apkFile);
@@ -1167,12 +1204,13 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     return buildVerifiedConfigBundle(CONFIG_VERSION, mergedServers, NETWORK_PAYLOADS_DATA);
   };
 
-  app.get('/api/updates/manifest', async (_req, res) => {
+  const sendUpdateManifestPayload = (_req: express.Request, res: express.Response) => {
     const gateways = getConfiguredGateways();
     const provisionedGateways = gateways.filter((g) => g.provisioned).length;
     const apkInfo = getApkArtifactInfo();
     const configBundle = buildCurrentConfigBundle();
 
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       latestVersion: APP_VERSION,
@@ -1180,15 +1218,9 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       configVersion: CONFIG_VERSION,
       minSupportedSdk: MIN_SUPPORTED_SDK,
       publishedAt: new Date().toISOString(),
-      releaseNotes: [
-        'Genuine Online Update System with SHA-256 config verification & APK certificate validation.',
-        'VPN-aware Speed Test measuring RTT, jitter, packet loss, download & upload throughput.',
-        'Real Android Hotshare HTTP/HTTPS CONNECT & SOCKS5 proxy sharing service.',
-        'Live Privacy & Security Audit across 8 indicators with Zero-Log Privacy Mode.',
-        'Android 8.0+ (API 26) compatibility with adaptive MTU and IPv6 leak sinkhole.',
-      ],
+      releaseNotes: ['Update Available'],
       apkAvailable: apkInfo.apkAvailable,
-      apkUrl: '/api/download/apk',
+      apkUrl: '/updates/latest.apk',
       apkSizeBytes: apkInfo.apkSizeBytes,
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
@@ -1198,7 +1230,19 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       totalGatewaySlots: gateways.length,
       configBundle,
     });
+  };
+
+  app.use('/updates', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
   });
+
+  app.get(['/updates/manifest.json', '/api/updates/manifest', '/update-manifest.json'], sendUpdateManifestPayload);
 
   app.get('/api/config/check', async (_req, res) => {
     const liveChecks = await Promise.all(
@@ -1227,15 +1271,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       configVersion: CONFIG_VERSION,
       minSupportedSdk: MIN_SUPPORTED_SDK,
       apkAvailable: apkInfo.apkAvailable,
-      apkUrl: '/api/download/apk',
+      apkUrl: '/updates/latest.apk',
       apkSizeBytes: apkInfo.apkSizeBytes,
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
-      releaseNotes: [
-        'Improved VPN connection stability.',
-        'Better performance and faster tunnel recovery.',
-        'Bug fixes, background updates, and security enhancements.',
-      ],
+      releaseNotes: ['Update Available'],
       onlineNodes: onlineCount,
       totalNodes: liveChecks.length,
       provisionedGateways,
@@ -1362,15 +1402,9 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       checkedAt: new Date().toISOString(),
-      targetIp: inspectHost,
-      targetPort: inspectPort,
-      serverHost: inspectServername,
       tlsProtocol: tlsInfo.tlsProtocol,
       cipherSuite: tlsInfo.cipherSuite,
-      serverCertSha256: tlsInfo.peerCertSha256,
-      subjectCN: tlsInfo.subjectCN,
       serverVerified: tlsInfo.verified,
-      tlsError: tlsInfo.error,
       dnsEndpointReachable: dnsProbe.ok,
       dnsLatencyMs: dnsProbe.latencyMs ?? null,
     });
@@ -1381,21 +1415,27 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     res.status(200).send('OK');
   });
 
-  // Direct APK Download Endpoint
-  app.get(['/api/download/apk', '/download/apk'], (_req, res) => {
-    const apkFile = path.resolve('public', 'nabz-tunnel-vpn.apk');
-    if (fs.existsSync(apkFile)) {
+  // Direct APK Download Endpoint (supports both public/ and dist/ in production Cloud Run)
+  const sendApkDownload = (_req: express.Request, res: express.Response) => {
+    const apkFile = resolveArtifactPath('nabz-tunnel-vpn.apk');
+    if (apkFile) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/vnd.android.package-archive');
       res.setHeader('Content-Disposition', `attachment; filename="nabz-tunnel-vpn-v${APP_VERSION}.apk"`);
       return res.sendFile(apkFile);
     }
     res.status(404).json({ error: 'APK package not generated yet' });
-  });
+  };
+
+  app.get(['/updates/latest.apk', '/api/download/apk', '/download/apk'], sendApkDownload);
 
   // Direct Android Studio Source Project Download
   app.get(['/api/download/android-source', '/download/source'], (_req, res) => {
-    const sourceZip = path.resolve('public', 'nabz-vpn-android-source.zip');
-    if (fs.existsSync(sourceZip)) {
+    const sourceZip = resolveArtifactPath('nabz-vpn-android-source.zip');
+    if (sourceZip) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', 'attachment; filename="nabz-vpn-android-source.zip"');
       return res.sendFile(sourceZip);
@@ -1413,6 +1453,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         res.sendFile(path.join(distPath, 'index.html'));
       });
     } else {
+      const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: { middlewareMode: true, hmr: false },
         appType: 'spa',

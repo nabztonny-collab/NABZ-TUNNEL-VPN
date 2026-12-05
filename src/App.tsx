@@ -20,7 +20,7 @@ import {
   REGIONAL_GATEWAY_SLOTS,
   SERVERS_DATA,
 } from './data/vpnData';
-import { validateConfigBundleBrowser } from './utils/configValidation';
+import { validateConfigBundleBrowser, hasConfigBundleContentChanged } from './utils/configValidation';
 import { soundManager } from './utils/soundEffects';
 import { HeaderBar } from './components/HeaderBar';
 import { NabzLogo } from './components/NabzLogo';
@@ -37,10 +37,12 @@ import { UpdateConfigModal, compareVersions } from './components/UpdateConfigMod
 import { AppleSetupModal } from './components/AppleSetupModal';
 import { WelcomePopupModal } from './components/WelcomePopupModal';
 
-const SHARED_APP_ORIGIN =
-  'https://ais-pre-unxaxkfjnh3ufcbpihxsnu-717842330749.europe-west2.run.app';
-const MAX_AUTO_RECONNECT_ATTEMPTS = 3;
-const RECONNECT_BACKOFF_MS = [1500, 3000, 5000];
+import { getEffectiveUpdateOrigin, isNativeAndroidRuntime } from './utils/updateOrigin';
+
+const BUNDLED_CONFIG_VERSION = '10.0.19';
+const BUNDLED_VERSION_CODE = 190081;
+const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
+const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 
 interface ActiveSessionData {
   sessionId: string;
@@ -74,12 +76,12 @@ function themeCode(t: AppTheme): 'M' | 'D' | 'G' {
 
 function getThemeGradient(t: AppTheme): string {
   if (t === 'dark') {
-    return 'linear-gradient(180deg, #0b0f19 0%, #070a12 60%, #020408 100%)';
+    return 'linear-gradient(180deg, #22112e 0%, #180b21 60%, #0f0615 100%)';
   }
   if (t === 'green') {
     return 'linear-gradient(180deg, #065f46 0%, #044a37 55%, #022c22 100%)';
   }
-  return 'linear-gradient(180deg, #d8006c 0%, #c80064 55%, #b40058 100%)';
+  return 'linear-gradient(180deg, #ab1d96 0%, #9b1988 60%, #841373 100%)';
 }
 
 const CUSTOM_SERVERS_STORAGE_KEY = 'nabz_custom_tunnel_servers_v1';
@@ -102,7 +104,7 @@ export default function App() {
   const [theme, setTheme] = useState<AppTheme>(resolveInitialTheme);
 
   // Config & Endpoints
-  const [configVersion, setConfigVersion] = useState<string>('19.0.67');
+  const [configVersion, setConfigVersion] = useState<string>(BUNDLED_CONFIG_VERSION);
   const [serversList, setServersList] = useState<VPNServer[]>(() => [
     ...SERVERS_DATA,
     ...loadSavedCustomServers(),
@@ -191,7 +193,6 @@ export default function App() {
   const [username] = useState<string>('Tonny12');
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [networkClass, setNetworkClass] = useState<ConnectivityClassification>('UNKNOWN');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<ActiveSessionData | null>(null);
   const [realPingMs, setRealPingMs] = useState<number | null>(null);
   const [downSpeed, setDownSpeed] = useState<number>(0);
@@ -213,7 +214,6 @@ export default function App() {
   // Background Update State
   const [backgroundManifest, setBackgroundManifest] = useState<UpdateManifest | null>(null);
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
-  const [availableUpdateLabel, setAvailableUpdateLabel] = useState<string | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
 
   // Stopwatch & Bounded Reconnect Refs
@@ -222,9 +222,12 @@ export default function App() {
   const connectWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
+  const wasConnectedInSessionRef = useRef<boolean>(false);
   const userInitiatedStopRef = useRef<boolean>(false);
   const autoReconnectRef = useRef<boolean>(autoReconnect);
   const configVersionRef = useRef<string>(configVersion);
+  const serversListRef = useRef<VPNServer[]>(serversList);
+  const payloadsListRef = useRef<NetworkPayload[]>(payloadsList);
   const zeroLogRef = useRef<boolean>(zeroLogMode);
   const autoConnectRanRef = useRef<boolean>(false);
   const performConnectRef = useRef<() => Promise<void>>(async () => {});
@@ -233,7 +236,7 @@ export default function App() {
   useEffect(() => {
     const code = themeCode(theme);
     const bg = getThemeGradient(theme);
-    const bar = theme === 'dark' ? '#0b0f19' : theme === 'green' ? '#064e3b' : '#df007a';
+    const bar = theme === 'dark' ? '#22112e' : theme === 'green' ? '#064e3b' : '#ab1d96';
     try {
       localStorage.setItem('nabz_theme_mode', code);
       document.documentElement.style.background = bg;
@@ -266,7 +269,9 @@ export default function App() {
   useEffect(() => {
     autoReconnectRef.current = autoReconnect;
     configVersionRef.current = configVersion;
-  }, [autoReconnect, configVersion]);
+    serversListRef.current = serversList;
+    payloadsListRef.current = payloadsList;
+  }, [autoReconnect, configVersion, serversList, payloadsList]);
 
   useEffect(() => {
     try {
@@ -291,7 +296,7 @@ export default function App() {
           {
             id: 'init-2',
             timestamp: new Date().toLocaleTimeString(),
-            message: 'Encrypted DoH/DoT & IPv6 leak guard ready.',
+            message: 'Encrypted shield & IPv6 leak guard ready.',
             level: 'success',
           },
         ]
@@ -310,27 +315,43 @@ export default function App() {
     ]);
   }, []);
 
-  const isNativeWebView = () =>
-    typeof (window as any).AndroidVpn !== 'undefined' ||
-    window.location.protocol === 'file:' ||
-    window.location.hostname === 'appassets.nabz.local';
+  const isNativeWebView = () => isNativeAndroidRuntime();
 
-  // Fetch Dynamic Endpoints & Gateways
+  // Fetch Dynamic Endpoints & Gateways (merged safely with native bundled definitions)
   useEffect(() => {
-    const base = isNativeWebView() ? SHARED_APP_ORIGIN : '';
+    const base = isNativeWebView() ? getEffectiveUpdateOrigin() : '';
+
+    const safeFetchJson = async (url: string) => {
+      try {
+        const r = await fetch(url, { cache: 'no-store' });
+        const txt = await r.text();
+        if (r.ok && txt.trim().startsWith('{')) return JSON.parse(txt);
+      } catch {}
+      return null;
+    };
+
     Promise.all([
-      fetch(`${base}/api/nodes`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
-      fetch(`${base}/api/gateways`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+      safeFetchJson(`${base}/api/nodes`),
+      safeFetchJson(`${base}/api/gateways`),
     ])
       .then(([nodesData, gwData]) => {
-        if (Array.isArray(nodesData?.nodes) && nodesData.nodes.length > 0) {
-          const savedCustom = loadSavedCustomServers();
-          const merged = [...nodesData.nodes];
-          for (const cs of savedCustom) {
-            if (!merged.some((m: VPNServer) => m.id === cs.id)) merged.push(cs);
+        const remoteNodes: VPNServer[] =
+          Array.isArray(nodesData?.nodes) && nodesData.nodes.length > 0
+            ? nodesData.nodes.map((rn: VPNServer) => {
+                const local = SERVERS_DATA.find((s) => s.id === rn.id);
+                return local ? { ...local, ...rn, ip: local.ip, port: local.port, host: local.host, dns: local.dns } : rn;
+              })
+            : SERVERS_DATA;
+        const merged: VPNServer[] = [];
+        const seen = new Set<string>();
+        for (const item of remoteNodes) {
+          if (item && item.id && item.tunnelMode !== 'openvpn' && !seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
           }
-          setServersList(merged);
         }
+        setServersList(merged.length > 0 ? merged : SERVERS_DATA);
+
         if (Array.isArray(gwData?.gateways) && gwData.gateways.length > 0) {
           setGatewaysList(gwData.gateways);
         }
@@ -340,14 +361,17 @@ export default function App() {
 
   const applyVerifiedConfigBundle = (bundle: ConfigBundlePayload) => {
     const savedCustom = loadSavedCustomServers();
-    const mergedServers = [...bundle.servers];
-    for (const cs of savedCustom) {
-      if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
-    }
+    setServersList((prev) => {
+      const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
+      const mergedServers: VPNServer[] = [...bundle.servers];
+      for (const cs of [...savedCustom, ...embeddedOvpn]) {
+        if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
+      }
+      setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
+      return mergedServers;
+    });
     setConfigVersion(bundle.version);
-    setServersList(mergedServers);
     setPayloadsList(bundle.payloads);
-    setSelectedServer((prev) => mergedServers.find((s) => s.id === prev.id) || mergedServers[0]);
     setSelectedPayload(
       (prev) => bundle.payloads.find((p) => p.id === prev.id) || bundle.payloads[0]
     );
@@ -365,19 +389,32 @@ export default function App() {
             : localStorage.getItem('nabz_active_config_v1');
         if (!rawStr) return;
         const parsed = JSON.parse(rawStr);
+        if (typeof parsed?.version === 'string' && /^19\./.test(parsed.version.trim())) {
+          try {
+            localStorage.removeItem('nabz_active_config_v1');
+          } catch {}
+          return;
+        }
         const check = await validateConfigBundleBrowser(parsed);
         if (active && check.ok) {
-          const savedCustom = loadSavedCustomServers();
-          const mergedServers = [...check.bundle.servers];
-          for (const cs of savedCustom) {
-            if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
+          if (compareVersions(check.bundle.version, BUNDLED_CONFIG_VERSION) < 0) {
+            try {
+              localStorage.removeItem('nabz_active_config_v1');
+            } catch {}
+            return;
           }
+          const savedCustom = loadSavedCustomServers();
+          setServersList((prev) => {
+            const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
+            const mergedServers: VPNServer[] = [...check.bundle.servers];
+            for (const cs of [...savedCustom, ...embeddedOvpn]) {
+              if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
+            }
+            setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
+            return mergedServers;
+          });
           setConfigVersion(check.bundle.version);
-          setServersList(mergedServers);
           setPayloadsList(check.bundle.payloads);
-          setSelectedServer(
-            (prev) => mergedServers.find((s) => s.id === prev.id) || mergedServers[0]
-          );
           setSelectedPayload(
             (prev) =>
               check.bundle.payloads.find((p) => p.id === prev.id) || check.bundle.payloads[0]
@@ -394,18 +431,23 @@ export default function App() {
   const evaluateUpdateManifest = useCallback(
     (manifest: UpdateManifest, installedCode: number) => {
       const hasApk = Boolean(manifest && manifest.latestVersionCode > installedCode);
-      const hasCfg = Boolean(
+      const hasVersionBump = Boolean(
         manifest && compareVersions(manifest.configVersion, configVersionRef.current) > 0
       );
+      const hasContentChange = Boolean(
+        manifest?.configBundle &&
+          hasConfigBundleContentChanged(
+            manifest.configBundle,
+            serversListRef.current,
+            payloadsListRef.current
+          )
+      );
+      const hasCfg = hasVersionBump || hasContentChange;
       setBackgroundManifest(manifest);
       if (hasApk || hasCfg) {
         setHasUpdateAvailable(true);
-        setAvailableUpdateLabel(
-          hasApk ? `v${manifest.latestVersion}` : `Config v${manifest.configVersion}`
-        );
       } else {
         setHasUpdateAvailable(false);
-        setAvailableUpdateLabel(null);
       }
     },
     []
@@ -422,11 +464,11 @@ export default function App() {
       if (!active) return;
       try {
         const bridge = (window as any).AndroidVpn;
-        let installedCode = 190074;
+        let installedCode = BUNDLED_VERSION_CODE;
         if (typeof bridge?.getInstalledAppVersion === 'function') {
           try {
             const info = JSON.parse(bridge.getInstalledAppVersion());
-            installedCode = Number(info.versionCode || 190074);
+            installedCode = Number(info.versionCode || BUNDLED_VERSION_CODE);
           } catch {}
         }
 
@@ -445,14 +487,19 @@ export default function App() {
               resolve(payload);
             };
             (window as any).onUpdateManifestResult = wrappedHandler;
-            bridge.checkForUpdates(SHARED_APP_ORIGIN);
+            bridge.checkForUpdates(getEffectiveUpdateOrigin());
           });
           if (active && res?.ok && res.manifest) {
             const code = Number(res.installedVersionCode || installedCode);
             evaluateUpdateManifest(res.manifest as UpdateManifest, code);
             const hasApk = res.manifest.latestVersionCode > code;
             const hasCfg =
-              compareVersions(res.manifest.configVersion, configVersionRef.current) > 0;
+              compareVersions(res.manifest.configVersion, configVersionRef.current) > 0 ||
+              hasConfigBundleContentChanged(
+                res.manifest.configBundle,
+                serversListRef.current,
+                payloadsListRef.current
+              );
             if (hasApk || hasCfg) {
               addLog(
                 `Background check: Update ${hasApk ? `v${res.manifest.latestVersion}` : `v${res.manifest.configVersion}`} available.`,
@@ -463,18 +510,35 @@ export default function App() {
           return;
         }
 
-        const endpoint = isNativeWebView()
-          ? `${SHARED_APP_ORIGIN}/api/updates/manifest`
-          : '/api/updates/manifest';
-        const r = await fetch(endpoint, { cache: 'no-store' });
-        if (!r.ok || !active) return;
-        const manifest = (await r.json()) as UpdateManifest;
-        evaluateUpdateManifest(manifest, installedCode);
-        if (
-          manifest.latestVersionCode > installedCode ||
-          compareVersions(manifest.configVersion, configVersionRef.current) > 0
-        ) {
-          addLog(`Background check: Update available (v${manifest.latestVersion}).`, 'info');
+        const effectiveOrigin = getEffectiveUpdateOrigin();
+        const endpoints = isNativeWebView()
+          ? [
+              `${effectiveOrigin}/updates/manifest.json`,
+              `${effectiveOrigin}/api/updates/manifest`,
+              `${effectiveOrigin}/update-manifest.json`,
+            ]
+          : ['/updates/manifest.json', '/api/updates/manifest', './update-manifest.json'];
+        for (const endpoint of endpoints) {
+          try {
+            const r = await fetch(endpoint, { cache: 'no-store' });
+            const rawText = await r.text();
+            if (!r.ok || !rawText.trim().startsWith('{')) continue;
+            if (!active) return;
+            const manifest = JSON.parse(rawText) as UpdateManifest;
+            evaluateUpdateManifest(manifest, installedCode);
+            if (
+              manifest.latestVersionCode > installedCode ||
+              compareVersions(manifest.configVersion, configVersionRef.current) > 0 ||
+              hasConfigBundleContentChanged(
+                manifest.configBundle,
+                serversListRef.current,
+                payloadsListRef.current
+              )
+            ) {
+              addLog(`Background check: Update available (v${manifest.latestVersion}).`, 'info');
+            }
+            break;
+          } catch {}
         }
       } catch {}
     };
@@ -547,12 +611,13 @@ export default function App() {
               errData.error || 'Lost connection to VPN endpoint.'
             );
           } else {
+            wasConnectedInSessionRef.current = false;
             setActiveSession(null);
             setDownSpeed(0);
             setUpSpeed(0);
-            setConnectionState('error');
-            setErrorMessage(errData.error || 'Lost connection to VPN endpoint.');
+            setConnectionState('disconnected');
             soundManager.playDisconnect();
+            addLog(errData.error || 'Lost connection to VPN endpoint.', 'warn');
           }
           return;
         }
@@ -629,23 +694,19 @@ export default function App() {
           autoReconnectRef.current &&
           reconnectAttemptRef.current >= MAX_AUTO_RECONNECT_ATTEMPTS;
         reconnectAttemptRef.current = 0;
+        wasConnectedInSessionRef.current = false;
         clearPendingReconnect();
         connectedAtRef.current = null;
         setActiveSession(null);
         setDownSpeed(0);
         setUpSpeed(0);
-        setConnectionState('error');
-        setErrorMessage(
-          exhausted
-            ? `Failed to connect after ${MAX_AUTO_RECONNECT_ATTEMPTS} attempts: ${reason}`
-            : reason
-        );
+        setConnectionState('disconnected');
         soundManager.playDisconnect();
         addLog(
           exhausted
-            ? `Auto-reconnect limit reached (${MAX_AUTO_RECONNECT_ATTEMPTS}/${MAX_AUTO_RECONNECT_ATTEMPTS}). Stopped retrying.`
-            : `VPN error: ${reason}`,
-          'error'
+            ? `Auto-reconnect limit reached (${MAX_AUTO_RECONNECT_ATTEMPTS}/${MAX_AUTO_RECONNECT_ATTEMPTS}). Disconnected.`
+            : `VPN stopped: ${reason}`,
+          'warn'
         );
         return;
       }
@@ -656,10 +717,7 @@ export default function App() {
       setActiveSession(null);
       setDownSpeed(0);
       setUpSpeed(0);
-      setConnectionState('reconnecting');
-      setErrorMessage(
-        `Network unstable. Reconnecting (${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`
-      );
+      setConnectionState(wasConnectedInSessionRef.current ? 'reconnecting' : 'connecting');
       addLog(
         `Connection interrupted (${reason}). Retrying attempt ${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS}...`,
         'warn'
@@ -698,6 +756,7 @@ export default function App() {
           clearWatchdog();
           clearPendingReconnect();
           reconnectAttemptRef.current = 0;
+          wasConnectedInSessionRef.current = true;
           const since =
             typeof st.connectedSinceMs === 'number' && st.connectedSinceMs > 0
               ? st.connectedSinceMs
@@ -705,22 +764,15 @@ export default function App() {
           connectedAtRef.current = since;
           setDurationSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)));
           setConnectionState('connected');
-          setErrorMessage(null);
         } else if (s === 'CONNECTING') {
           setConnectionState('connecting');
         } else if (s === 'RECONNECTING') {
-          setConnectionState('reconnecting');
-        } else if (s === 'ERROR') {
+          setConnectionState(wasConnectedInSessionRef.current ? 'reconnecting' : 'connecting');
+        } else if (s === 'ERROR' || s === 'DISCONNECTED') {
           clearWatchdog();
+          wasConnectedInSessionRef.current = false;
           connectedAtRef.current = null;
-          setConnectionState('error');
-          setErrorMessage(st.error || 'Native Android VpnService error.');
-        } else if (s === 'DISCONNECTED') {
-          clearWatchdog();
-          connectedAtRef.current = null;
-          setConnectionState((prev) =>
-            prev === 'error' || prev === 'reconnecting' ? prev : 'disconnected'
-          );
+          setConnectionState('disconnected');
         }
       } catch {}
     };
@@ -731,6 +783,7 @@ export default function App() {
         clearWatchdog();
         clearPendingReconnect();
         reconnectAttemptRef.current = 0;
+        wasConnectedInSessionRef.current = true;
         userInitiatedStopRef.current = false;
         let since = Date.now();
         try {
@@ -746,39 +799,36 @@ export default function App() {
         connectedAtRef.current = since;
         setDurationSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)));
         setConnectionState('connected');
-        setErrorMessage(null);
         setNetworkClass('FULL_INTERNET');
         soundManager.playConnect();
-        addLog('Tunnel ACTIVE: Encrypted DoH/DoT DNS & IPv6 leak guard running.', 'success');
+        addLog('Tunnel ACTIVE: Encrypted shield & IPv6 leak guard running.', 'success');
       } else if (s === 'CONNECTING') {
         setConnectionState('connecting');
-        setErrorMessage(null);
-        addLog('Verifying endpoint TLS & establishing encrypted tunnel...', 'info');
+        addLog('Establishing encrypted tunnel...', 'info');
       } else if (s === 'RECONNECTING') {
-        setConnectionState('reconnecting');
-        setErrorMessage(details || 'Network unstable. Reconnecting...');
-        addLog(details || 'Network changed or dropped. Reconnecting...', 'warn');
-      } else if (s === 'DISCONNECTED') {
+        setConnectionState(wasConnectedInSessionRef.current ? 'reconnecting' : 'connecting');
+        addLog(
+          wasConnectedInSessionRef.current
+            ? details || 'Network changed or dropped. Reconnecting...'
+            : 'Establishing encrypted tunnel...',
+          wasConnectedInSessionRef.current ? 'warn' : 'info'
+        );
+      } else if (s === 'DISCONNECTED' || s === 'ERROR') {
         clearWatchdog();
         clearPendingReconnect();
         reconnectAttemptRef.current = 0;
+        wasConnectedInSessionRef.current = false;
         connectedAtRef.current = null;
         setConnectionState('disconnected');
         setActiveSession(null);
         setDownSpeed(0);
         setUpSpeed(0);
-        addLog('VPN disconnected.', 'info');
-      } else if (s === 'ERROR') {
-        clearWatchdog();
-        const err = details || 'Native Android VpnService connection failed.';
-        // Note: NabzVpnService natively performs 3 bounded attempts on startup/drops; if Web fallback error occurs, honor limit cleanly
-        connectedAtRef.current = null;
-        setConnectionState('error');
-        setErrorMessage(err);
-        setDownSpeed(0);
-        setUpSpeed(0);
-        soundManager.playDisconnect();
-        addLog(`VPN error: ${err}`, 'error');
+        if (s === 'ERROR') {
+          soundManager.playDisconnect();
+          addLog(details ? `VPN disconnected: ${details}` : 'VPN disconnected.', 'warn');
+        } else {
+          addLog('VPN disconnected.', 'info');
+        }
       }
     };
 
@@ -812,31 +862,64 @@ export default function App() {
 
   const performConnect = useCallback(async () => {
     if (!selectedPayload.supportedInNativeEngine) {
-      setConnectionState('error');
-      setErrorMessage(
-        selectedPayload.unsupportedReason || 'Selected profile is for external app export only.'
+      wasConnectedInSessionRef.current = false;
+      setConnectionState('disconnected');
+      addLog(
+        selectedPayload.unsupportedReason || 'Selected profile is for external app export only.',
+        'warn'
       );
       return;
     }
 
     if (!selectedServer.provisioned || !selectedServer.ip) {
-      setConnectionState('error');
-      setErrorMessage('Selected gateway slot is unprovisioned. Pick an active endpoint.');
+      wasConnectedInSessionRef.current = false;
+      setConnectionState('disconnected');
+      addLog('Selected gateway slot is unprovisioned. Pick an active endpoint.', 'warn');
       return;
     }
 
-    setErrorMessage(
-      reconnectAttemptRef.current > 0
-        ? `Reconnecting (${reconnectAttemptRef.current}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`
-        : null
-    );
-    setConnectionState(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
+    setConnectionState(wasConnectedInSessionRef.current ? 'reconnecting' : 'connecting');
 
     const effectiveTunnelMode = selectedServer.tunnelMode || 'dns-shield';
-    if (effectiveTunnelMode === 'openvpn') {
-      setIsServerModalOpen(true);
-      setConnectionState('error');
-      setErrorMessage('OpenVPN relays launch via .ovpn profile in the OpenVPN Live tab.');
+    if (effectiveTunnelMode === 'openvpn' && selectedServer.ovpnBase64) {
+      const bridge = (window as any).AndroidVpn;
+      if (typeof bridge?.openOvpnProfile === 'function') {
+        try {
+          const resRaw = bridge.openOvpnProfile(selectedServer.ovpnBase64, selectedServer.name);
+          const res = JSON.parse(resRaw || '{}');
+          if (res.launched) {
+            wasConnectedInSessionRef.current = false;
+            setConnectionState('disconnected');
+            addLog(`Launched ${selectedServer.name} in your OpenVPN client.`, 'success');
+            return;
+          }
+          if (res.noClientInstalled) {
+            wasConnectedInSessionRef.current = false;
+            setConnectionState('disconnected');
+            addLog('OpenVPN profile saved. Install OpenVPN Connect to connect this server.', 'warn');
+            return;
+          }
+        } catch {}
+      }
+      try {
+        const decoded = decodeURIComponent(escape(atob(selectedServer.ovpnBase64)));
+        const blob = new Blob([decoded], { type: 'application/x-openvpn-profile' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `nabz-${selectedServer.countryCode.toLowerCase()}.ovpn`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        wasConnectedInSessionRef.current = false;
+        setConnectionState('disconnected');
+        addLog(`Downloaded OpenVPN profile for ${selectedServer.name}.`, 'success');
+      } catch {
+        wasConnectedInSessionRef.current = false;
+        setConnectionState('disconnected');
+        addLog('Failed to prepare OpenVPN profile.', 'warn');
+      }
       return;
     }
 
@@ -868,7 +951,7 @@ export default function App() {
     );
 
     if (typeof (window as any).AndroidVpn !== 'undefined') {
-      addLog(`Verifying ${selectedServer.name} (${effectiveIp})...`, 'info');
+      addLog(`Connecting to ${selectedServer.name}...`, 'info');
       try {
         if (connectWatchdogRef.current) clearTimeout(connectWatchdogRef.current);
         connectWatchdogRef.current = setTimeout(() => {
@@ -884,7 +967,7 @@ export default function App() {
               }
             }
           } catch {}
-        }, 25000);
+        }, 45000);
 
         (window as any).AndroidVpn.connect(
           JSON.stringify({
@@ -911,13 +994,14 @@ export default function App() {
         );
         return;
       } catch (err: any) {
-        setConnectionState('error');
-        setErrorMessage(err?.message || 'Android VpnService failed to launch');
+        wasConnectedInSessionRef.current = false;
+        setConnectionState('disconnected');
+        addLog(err?.message || 'Android VpnService failed to launch', 'warn');
         return;
       }
     }
 
-    // Web Runtime Handshake with bounded automatic reconnect on failure
+    // Web Runtime Handshake with bounded automatic retry
     addLog(`Verifying upstream endpoint ${selectedServer.name}...`, 'info');
     try {
       const connRes = await fetch('/api/tunnel/connect', {
@@ -936,15 +1020,18 @@ export default function App() {
         throw new Error(data.error || `Endpoint ${selectedServer.name} unreachable`);
       }
       reconnectAttemptRef.current = 0;
+      wasConnectedInSessionRef.current = true;
       setActiveSession(data.session);
       if (typeof data.session.latencyMs === 'number' && data.session.latencyMs > 0) {
         setRealPingMs(data.session.latencyMs);
       }
       setNetworkClass('FULL_INTERNET');
       setConnectionState('connected');
-      setErrorMessage(null);
       soundManager.playConnect();
-      addLog(`Connected: ${data.session.nodeIp} (${data.session.latencyMs ?? '--'}ms)`, 'success');
+      addLog(
+        `Connected to ${data.session.nodeName || selectedServer.name} (${data.session.latencyMs ?? '--'}ms)`,
+        'success'
+      );
     } catch (err: any) {
       const errMsg = err?.message || 'Connection failed';
       if (
@@ -955,12 +1042,12 @@ export default function App() {
         const nextAttempt = reconnectAttemptRef.current + 1;
         reconnectAttemptRef.current = nextAttempt;
         const delayMs = RECONNECT_BACKOFF_MS[Math.min(nextAttempt - 1, RECONNECT_BACKOFF_MS.length - 1)];
-        setConnectionState('reconnecting');
-        setErrorMessage(
-          `Connection unstable. Reconnecting (${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`
-        );
+        const isPostDrop = wasConnectedInSessionRef.current;
+        setConnectionState(isPostDrop ? 'reconnecting' : 'connecting');
         addLog(
-          `Attempt failed (${errMsg}). Auto-reconnecting (${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`,
+          isPostDrop
+            ? `Attempt failed (${errMsg}). Auto-reconnecting (${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`
+            : `Attempt failed (${errMsg}). Retrying (${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`,
           'warn'
         );
         if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -975,18 +1062,14 @@ export default function App() {
           autoReconnectRef.current &&
           reconnectAttemptRef.current >= MAX_AUTO_RECONNECT_ATTEMPTS;
         reconnectAttemptRef.current = 0;
-        setConnectionState('error');
-        setErrorMessage(
-          exhausted
-            ? `Failed to connect after ${MAX_AUTO_RECONNECT_ATTEMPTS} attempts: ${errMsg}`
-            : errMsg
-        );
+        wasConnectedInSessionRef.current = false;
+        setConnectionState('disconnected');
         soundManager.playDisconnect();
         addLog(
           exhausted
-            ? `Stopped retrying after ${MAX_AUTO_RECONNECT_ATTEMPTS} failed connection attempts.`
-            : `Connection failed: ${errMsg}`,
-          'error'
+            ? `Stopped retrying after ${MAX_AUTO_RECONNECT_ATTEMPTS} connection attempts.`
+            : `Connection could not be completed: ${errMsg}`,
+          'warn'
         );
       }
     }
@@ -1012,6 +1095,7 @@ export default function App() {
       connectionState === 'reconnecting'
     ) {
       userInitiatedStopRef.current = true;
+      wasConnectedInSessionRef.current = false;
       reconnectAttemptRef.current = 0;
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
@@ -1041,12 +1125,12 @@ export default function App() {
         } catch {}
       }
       setActiveSession(null);
-      setErrorMessage(null);
       setConnectionState('disconnected');
       return;
     }
 
     userInitiatedStopRef.current = false;
+    wasConnectedInSessionRef.current = false;
     reconnectAttemptRef.current = 0;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -1115,7 +1199,7 @@ export default function App() {
       const filtered = prev.filter((x) => x.id !== srv.id);
       return [filtered[0], srv, ...filtered.slice(1)].filter(Boolean);
     });
-    addLog(`Added verified tunnel endpoint: ${srv.name} (${srv.ip}:${srv.port})`, 'success');
+    addLog(`Added verified server: ${srv.name}`, 'success');
   };
 
   const handleRemoveCustomServer = (id: string) => {
@@ -1154,8 +1238,8 @@ export default function App() {
       }`}
       style={{ background: getThemeGradient(theme) }}
     >
-      <div className="w-full max-w-md flex-1 flex flex-col justify-between pt-2">
-        <div className="flex-1 flex flex-col items-center justify-evenly px-4 pb-2 gap-2">
+      <div className="w-full max-w-md sm:max-w-lg flex-1 min-h-0 flex flex-col justify-between pt-1.5">
+        <div className="nabz-compact-stack flex-1 min-h-0 flex flex-col items-center justify-evenly px-3.5 sm:px-5 pb-1.5 gap-1.5">
           {/* Top Bar: Developer + M/D/G Switcher + Speaker */}
           <HeaderBar
             theme={theme}
@@ -1169,24 +1253,23 @@ export default function App() {
           />
 
           {/* Center Emblem & App Name */}
-          <div className="flex flex-col items-center text-center">
+          <div className="flex flex-col items-center text-center shrink-0">
             <NabzLogo
-              className="w-28 h-28"
               isConnecting={isConnecting}
               isConnected={connectionState === 'connected'}
             />
-            <h1 className="text-[22px] font-extrabold tracking-wide text-white uppercase mt-2 drop-shadow-xs">
+            <h1 className="text-[clamp(17px,2.7dvh,22px)] font-extrabold tracking-wide text-white uppercase mt-1 drop-shadow-xs">
               NABZ TUNNEL VPN
             </h1>
           </div>
 
           {/* Config Version & Duration Strip */}
-          <div className="w-full grid grid-cols-2 px-2 text-white text-sm">
-            <div className="text-left">
+          <div className="w-full grid grid-cols-2 px-2 text-white text-[clamp(12px,1.7dvh,14px)] shrink-0">
+            <div className="text-center">
               <div className="font-medium text-white/95 leading-tight">Config Version :</div>
               <div className="font-semibold tabular-nums mt-0.5">{configVersion}</div>
             </div>
-            <div className="text-left pl-6">
+            <div className="text-center">
               <div className="font-medium text-white/95 leading-tight">Duration :</div>
               <div className="font-semibold tabular-nums mt-0.5">
                 {formatDuration(durationSeconds)}
@@ -1195,7 +1278,7 @@ export default function App() {
           </div>
 
           {/* Two White Selector Cards */}
-          <div className="w-full space-y-2.5">
+          <div className="w-full space-y-2 shrink-0">
             {/* Server Card */}
             <button
               type="button"
@@ -1208,27 +1291,27 @@ export default function App() {
                 setIsServerModalOpen(true);
               }}
               aria-disabled={isServerSwitchLocked}
-              className={`w-full rounded-xl bg-white shadow-md px-2.5 py-2 flex items-center justify-between gap-2 text-left transition ${
+              className={`w-full rounded-xl bg-white shadow-md px-2.5 py-[clamp(6px,1.05dvh,9px)] flex items-center justify-between gap-2 text-left transition ${
                 isServerSwitchLocked
                   ? 'opacity-95 cursor-not-allowed'
                   : 'hover:bg-slate-50 cursor-pointer'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <div className="w-8 h-8 rounded-lg border-2 border-[#168a28] flex items-center justify-center text-[#168a28] shrink-0">
-                  <MapPin className="w-4 h-4 stroke-[2.4]" />
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 border-[#168a28] flex items-center justify-center text-[#168a28] shrink-0">
+                  <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.4]" />
                 </div>
                 <OperatorIcon
                   kind={selectedServer.iconKind === 'nabz' ? 'nabz' : 'flag'}
                   flag={selectedServer.flag}
                   countryCode={selectedServer.countryCode}
-                  sizeClass="w-8 h-8"
+                  sizeClass="w-7 h-7 sm:w-8 sm:h-8"
                 />
                 <div className="min-w-0 flex-1">
-                  <span className="text-[15px] font-extrabold text-slate-900 truncate block leading-tight">
+                  <span className="text-[clamp(13px,1.9dvh,15px)] font-extrabold text-slate-900 truncate block leading-tight">
                     {selectedServer.name}
                   </span>
-                  <span className="text-[11px] font-bold text-[#c81e1e] truncate block leading-tight">
+                  <span className="text-[clamp(10px,1.4dvh,11px)] font-bold text-[#c81e1e] truncate block leading-tight">
                     {selectedServer.subtitle || 'Fast Server'}
                   </span>
                 </div>
@@ -1272,22 +1355,22 @@ export default function App() {
                 setIsPayloadModalOpen(true);
               }}
               aria-disabled={isServerSwitchLocked}
-              className={`w-full rounded-xl bg-white shadow-md px-2.5 py-2 flex items-center justify-between gap-2 text-left transition ${
+              className={`w-full rounded-xl bg-white shadow-md px-2.5 py-[clamp(6px,1.05dvh,9px)] flex items-center justify-between gap-2 text-left transition ${
                 isServerSwitchLocked
                   ? 'opacity-95 cursor-not-allowed'
                   : 'hover:bg-slate-50 cursor-pointer'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <div className="w-8 h-8 rounded-lg border-2 border-[#168a28] flex items-center justify-center text-[#168a28] shrink-0">
-                  <Globe className="w-4 h-4 stroke-[2.2]" />
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border-2 border-[#168a28] flex items-center justify-center text-[#168a28] shrink-0">
+                  <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.2]" />
                 </div>
-                <OperatorIcon kind={selectedPayload.iconType} sizeClass="w-8 h-8" />
+                <OperatorIcon kind={selectedPayload.iconType} sizeClass="w-7 h-7 sm:w-8 sm:h-8" />
                 <div className="min-w-0 flex-1">
-                  <span className="text-[15px] font-extrabold text-slate-900 truncate block leading-tight">
+                  <span className="text-[clamp(13px,1.9dvh,15px)] font-extrabold text-slate-900 truncate block leading-tight">
                     {selectedPayload.name}
                   </span>
-                  <span className="text-[11px] font-bold text-[#15803d] truncate block leading-tight">
+                  <span className="text-[clamp(10px,1.4dvh,11px)] font-bold text-[#15803d] truncate block leading-tight">
                     {selectedPayload.description}
                   </span>
                 </div>
@@ -1317,10 +1400,7 @@ export default function App() {
                 </span>
                 <span className="min-w-0">
                   <span className="block text-xs font-extrabold leading-tight truncate">
-                    Update Available ({availableUpdateLabel || 'New Release'})
-                  </span>
-                  <span className="block text-[10px] font-semibold text-blue-700 leading-tight">
-                    Tap to view what&apos;s new &amp; install
+                    Update Available
                   </span>
                 </span>
               </button>
@@ -1339,11 +1419,7 @@ export default function App() {
           <SpeedMeter
             downBps={downSpeed}
             upBps={upSpeed}
-            protocol={
-              selectedServer.tunnelMode && selectedServer.tunnelMode !== 'dns-shield'
-                ? selectedServer.protocols[0] || selectedPayload.protocol
-                : selectedPayload.protocol
-            }
+            protocol={selectedServer.protocols[0] || 'NABZ Secure Tunnel'}
             status={connectionState}
             networkClass={networkClass}
           />
@@ -1352,7 +1428,6 @@ export default function App() {
           <ConnectButton
             status={connectionState}
             onToggle={handleToggleConnect}
-            errorMessage={errorMessage}
             pingMs={realPingMs}
           />
         </div>
@@ -1412,7 +1487,7 @@ export default function App() {
         serverPort={selectedServer.port}
         sessionId={activeSession?.sessionId || null}
         vpnConnected={connectionState === 'connected'}
-        vpnProtocol={selectedPayload.protocol || 'Hysteria Http'}
+        vpnProtocol="NABZ Secure Tunnel"
       />
 
       <HotshareModal
@@ -1459,6 +1534,8 @@ export default function App() {
         isOpen={isUpdateModalOpen}
         onClose={() => setIsUpdateModalOpen(false)}
         currentVersion={configVersion}
+        activeServers={serversList}
+        activePayloads={payloadsList}
         initialManifest={backgroundManifest}
         onManifestUpdated={(m, instCode) => {
           evaluateUpdateManifest(m, instCode);

@@ -4,8 +4,6 @@ import {
   Gauge,
   Play,
   RotateCw,
-  ArrowDown,
-  ArrowUp,
   AlertCircle,
   Square,
   ShieldCheck,
@@ -25,6 +23,27 @@ interface RealSpeedTestModalProps {
   vpnProtocol?: string;
 }
 
+const SpeedCloudArrowIcon: React.FC<{ direction?: 'down' | 'up'; className?: string }> = ({
+  direction = 'down',
+  className = 'w-4 h-4',
+}) => (
+  <svg viewBox="0 0 32 24" className={className} aria-hidden="true">
+    <g transform={direction === 'up' ? 'rotate(180 16 12)' : undefined}>
+      <path
+        d="M9.5 21.5h13.8c3.1 0 5.7-2.4 5.7-5.5 0-2.7-1.9-4.9-4.5-5.4-.7-4-4.2-7.1-8.5-7.1-3.8 0-7 2.4-8.1 5.9-.3-.1-.7-.1-1-.1-3.1 0-5.6 2.5-5.6 5.6 0 3.4 2.8 6.6 8.2 6.6z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+      <path
+        d="M14.5 10.6v5.2h-2l3.5 3.6 3.5-3.6h-2v-5.2h-3z"
+        fill="currentColor"
+      />
+    </g>
+  </svg>
+);
+
 export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
   isOpen,
   onClose,
@@ -34,7 +53,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
   serverPort = 443,
   sessionId = null,
   vpnConnected = false,
-  vpnProtocol = 'Encrypted DNS Shield (DoH/DoT)',
+  vpnProtocol = 'NABZ Secure Tunnel',
 }) => {
   const [isRunning, setIsRunning] = useState(false);
   const [phaseLabel, setPhaseLabel] = useState<string>('Idle');
@@ -95,10 +114,10 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
           if (phase === 'ping') {
             setPhaseLabel('Measuring multi-sample RTT & jitter...');
           } else if (phase === 'download') {
-            setPhaseLabel('Streaming adaptive download...');
+            setPhaseLabel('Streaming active download...');
             if (mbps > 0) setLiveDownMbps(Number(mbps.toFixed(2)));
           } else if (phase === 'upload') {
-            setPhaseLabel('Streaming adaptive upload...');
+            setPhaseLabel('Streaming active upload...');
             if (mbps > 0) setLiveUpMbps(Number(mbps.toFixed(2)));
           }
         };
@@ -128,7 +147,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         });
 
         if (!nativeResult?.ok) {
-          throw new Error(nativeResult?.error || 'Native speed test aborted or failed');
+          throw new Error(nativeResult?.error || 'Speed test could not complete');
         }
 
         const outMetrics: SpeedTestMetrics = {
@@ -157,12 +176,13 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         return;
       }
 
-      const targetNode = nodeId === 'auto-select' ? 'cf-security' : nodeId;
+      const targetNode = nodeId === 'auto-select' ? 'super-speed' : nodeId;
       const samples: number[] = [];
       let failedSamples = 0;
 
       for (let i = 0; i < 3; i++) {
         if (ctrl.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        let gotSample = false;
         try {
           const pingRes = await fetch('/api/nodes/ping', {
             method: 'POST',
@@ -170,21 +190,34 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
             body: JSON.stringify({ nodeId: targetNode }),
             signal: ctrl.signal,
           });
-          const pingData = await pingRes.json();
+          const pingData = await pingRes.json().catch(() => ({}));
           if (pingRes.ok && typeof pingData.ping === 'number') {
             samples.push(Math.max(1, Math.round(pingData.ping)));
-          } else {
-            failedSamples++;
+            gotSample = true;
           }
         } catch (err: any) {
           if (err?.name === 'AbortError') throw err;
-          failedSamples++;
         }
+
+        if (!gotSample) {
+          try {
+            const t0 = performance.now();
+            const hRes = await fetch('/health', { cache: 'no-store', signal: ctrl.signal });
+            if (hRes.ok) {
+              samples.push(Math.max(1, Math.round(performance.now() - t0)));
+              gotSample = true;
+            }
+          } catch (err: any) {
+            if (err?.name === 'AbortError') throw err;
+          }
+        }
+
+        if (!gotSample) failedSamples++;
         setProgress(8 + (i + 1) * 6);
       }
 
       if (samples.length === 0) {
-        throw new Error(`Node ${activeNodeName} is unreachable during latency probe`);
+        throw new Error('Network unreachable during latency check.');
       }
 
       const avgPing = Math.max(1, Math.round(samples.reduce((a, b) => a + b, 0) / samples.length));
@@ -200,7 +233,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
       let externalLatencyMs: number | null = null;
       try {
         const extT0 = performance.now();
-        const extRes = await fetch(`/api/ip`, { cache: 'no-store', signal: ctrl.signal });
+        const extRes = await fetch('/api/ip', { cache: 'no-store', signal: ctrl.signal });
         if (extRes.ok) {
           externalLatencyMs = Math.max(1, Math.round(performance.now() - extT0));
         }
@@ -208,53 +241,66 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         if (err?.name === 'AbortError') throw err;
       }
 
-      setPhaseLabel('Streaming 2 MB binary download...');
+      setPhaseLabel('Streaming multi-stream download...');
       const sessionQuery = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
-      const dlStart = performance.now();
-      const dlRes = await fetch(`/api/speedtest/chunk?size=2097152${sessionQuery}`, {
-        cache: 'no-store',
-        signal: ctrl.signal,
-      });
-      if (!dlRes.ok) throw new Error(`Download failed (HTTP ${dlRes.status})`);
-
+      const chunkBytes = 1572864; // 1.5 MB x 3 parallel streams = 4.5 MB
+      const streamCount = 3;
+      const totalExpectedDl = chunkBytes * streamCount;
       let dlBytes = 0;
-      if (dlRes.body && typeof dlRes.body.getReader === 'function') {
-        const reader = dlRes.body.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            dlBytes += value.byteLength;
-            const elSec = Math.max((performance.now() - dlStart) / 1000, 0.03);
-            setLiveDownMbps(parseFloat(((dlBytes * 8) / elSec / (1024 * 1024)).toFixed(2)));
-            setProgress(28 + Math.min(35, Math.round((dlBytes / 2097152) * 35)));
+      const dlStart = performance.now();
+
+      await Promise.all(
+        Array.from({ length: streamCount }).map(async (_unused, idx) => {
+          const dlRes = await fetch(
+            `/api/speedtest/chunk?size=${chunkBytes}&stream=${idx}${sessionQuery}`,
+            { cache: 'no-store', signal: ctrl.signal }
+          );
+          if (!dlRes.ok) throw new Error(`Download failed (HTTP ${dlRes.status})`);
+          if (dlRes.body && typeof dlRes.body.getReader === 'function') {
+            const reader = dlRes.body.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                dlBytes += value.byteLength;
+                const elSec = Math.max((performance.now() - dlStart) / 1000, 0.03);
+                setLiveDownMbps(parseFloat(((dlBytes * 8) / elSec / (1024 * 1024)).toFixed(2)));
+                setProgress(28 + Math.min(35, Math.round((dlBytes / totalExpectedDl) * 35)));
+              }
+            }
+          } else {
+            const dlBuf = await dlRes.arrayBuffer();
+            dlBytes += dlBuf.byteLength;
           }
-        }
-      } else {
-        const dlBuf = await dlRes.arrayBuffer();
-        dlBytes = dlBuf.byteLength;
-      }
+        })
+      );
+
       const dlElapsedSec = Math.max((performance.now() - dlStart) / 1000, 0.02);
       const downloadMbps = parseFloat(((dlBytes * 8) / dlElapsedSec / (1024 * 1024)).toFixed(2));
       setLiveDownMbps(downloadMbps);
       setProgress(65);
 
-      setPhaseLabel('Streaming 1 MB binary upload...');
-      const uploadPayload = new Uint8Array(1048576);
+      setPhaseLabel('Streaming multi-stream upload...');
+      const uploadPayload = new Uint8Array(1048576); // 1 MB x 2 parallel streams = 2 MB
       for (let i = 0; i < uploadPayload.length; i += 4096) {
         uploadPayload[i] = (i >> 8) & 0xff;
       }
       const upStart = performance.now();
       const upQuery = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
-      const upRes = await fetch(`/api/speedtest/upload${upQuery}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: uploadPayload,
-        signal: ctrl.signal,
-      });
-      if (!upRes.ok) throw new Error(`Upload failed (HTTP ${upRes.status})`);
-      const upData = await upRes.json();
-      const upBytes = Number(upData.receivedBytes) || uploadPayload.byteLength;
+      let upBytes = 0;
+      await Promise.all(
+        [0, 1].map(async () => {
+          const upRes = await fetch(`/api/speedtest/upload${upQuery}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: uploadPayload,
+            signal: ctrl.signal,
+          });
+          if (!upRes.ok) throw new Error(`Upload failed (HTTP ${upRes.status})`);
+          const upData = await upRes.json();
+          upBytes += Number(upData.receivedBytes) || uploadPayload.byteLength;
+        })
+      );
       const upElapsedSec = Math.max((performance.now() - upStart) / 1000, 0.02);
       const uploadMbps = parseFloat(((upBytes * 8) / upElapsedSec / (1024 * 1024)).toFixed(2));
       setLiveUpMbps(uploadMbps);
@@ -300,8 +346,8 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
               <Gauge className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-sm tracking-tight">VPN-Aware Speed Test</h3>
-              <p className="text-[11px] text-slate-400">Multi-probe RTT, jitter, packet loss &amp; binary throughput</p>
+              <h3 className="font-bold text-sm tracking-tight">Live Speed Test</h3>
+              <p className="text-[11px] text-slate-400">Active ping, jitter &amp; real download/upload throughput</p>
             </div>
           </div>
           <button
@@ -319,7 +365,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         <div className="p-5">
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 mb-4">
             <div className="min-w-0">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-semibold">Active Target</span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-semibold">Active Server</span>
               <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">{activeNodeName}</span>
             </div>
             <span
@@ -337,7 +383,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
           <div className="grid grid-cols-2 gap-3 mb-3">
             <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/25 text-center">
               <div className="flex items-center justify-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-bold mb-1">
-                <ArrowDown className="w-4 h-4" />
+                <SpeedCloudArrowIcon direction="down" className="w-5 h-4" />
                 <span>Download</span>
               </div>
               <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
@@ -348,7 +394,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
 
             <div className="p-3.5 rounded-xl bg-pink-50 dark:bg-pink-950/30 border border-pink-200 dark:border-pink-500/25 text-center">
               <div className="flex items-center justify-center gap-1.5 text-xs text-pink-700 dark:text-pink-400 font-bold mb-1">
-                <ArrowUp className="w-4 h-4" />
+                <SpeedCloudArrowIcon direction="up" className="w-5 h-4" />
                 <span>Upload</span>
               </div>
               <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">

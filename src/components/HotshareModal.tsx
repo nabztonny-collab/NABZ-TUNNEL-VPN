@@ -138,7 +138,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 text-slate-900 flex flex-col">
       {/* Magenta Top App Bar */}
-      <header className="bg-[#df007a] text-white px-4 py-3.5 flex items-center gap-3 shadow-md shrink-0">
+      <header className="bg-[#ab1d96] text-white px-4 py-3.5 flex items-center gap-3 shadow-md shrink-0">
         <button
           type="button"
           onClick={onClose}
@@ -223,7 +223,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowProxyDetails((v) => !v)}
-                className="font-bold text-[#df007a] hover:underline cursor-pointer"
+                className="font-bold text-[#ab1d96] hover:underline cursor-pointer"
               >
                 {status.gatewayIp}:{status.httpPort} (Click Here)
               </button>
@@ -295,7 +295,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
             {/* PC & Mobile Setup Quick Reference */}
             <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2 text-[11px] text-slate-700">
               <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                <Monitor className="w-3.5 h-3.5 text-[#df007a]" />
+                <Monitor className="w-3.5 h-3.5 text-[#ab1d96]" />
                 <span>PC (Windows 10/11 &amp; macOS) Setup</span>
               </div>
               <p>
@@ -308,7 +308,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                 <code className="font-mono font-bold text-slate-900">{status.gatewayIp}:{status.httpPort}</code>.
               </p>
               <div className="flex items-center gap-1.5 font-bold text-slate-900 pt-1">
-                <Smartphone className="w-3.5 h-3.5 text-[#df007a]" />
+                <Smartphone className="w-3.5 h-3.5 text-[#ab1d96]" />
                 <span>Android Client Setup</span>
               </div>
               <p>
@@ -343,7 +343,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
 
             <label className="flex items-center justify-between cursor-pointer pt-1">
               <span className="flex items-center gap-1.5 font-semibold text-slate-700">
-                <Lock className="w-3.5 h-3.5 text-pink-600" />
+                <Lock className="w-3.5 h-3.5 text-[#ab1d96]" />
                 <span>Require Proxy Username &amp; Password</span>
               </span>
               <input
@@ -351,7 +351,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                 checked={authEnabled}
                 disabled={status.running}
                 onChange={(e) => setAuthEnabled(e.target.checked)}
-                className="accent-[#df007a]"
+                className="accent-[#ab1d96]"
               />
             </label>
 

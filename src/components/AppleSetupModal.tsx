@@ -143,8 +143,8 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
                   <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Native Apple Encrypted DNS Integration</span>
                 </div>
-                Installs a native iOS/macOS <strong>.mobileconfig</strong> DNS-over-HTTPS profile using{' '}
-                <strong>{selectedServer.host || selectedServer.ip}</strong> directly into Apple Settings.
+                Installs a native iOS/macOS <strong>.mobileconfig</strong> encrypted profile for{' '}
+                <strong>{selectedServer.name}</strong> directly into Apple Settings.
               </div>
 
               <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
@@ -220,16 +220,16 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
           {activeTab === 'pwa' && (
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 text-xs">
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-900 border border-slate-700 shrink-0">
+                <div className="w-12 h-12 rounded-full overflow-hidden shrink-0">
                   <img
-                    src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+                    src="./nabz-badge-circle.png"
                     alt="NABZ Logo"
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                   />
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-900 dark:text-white">NABZ TUNNEL Web App</h4>
-                  <p className="text-slate-500 font-mono">Cross-Platform PWA v19.0.71</p>
+                  <p className="text-slate-500 font-mono">Cross-Platform PWA v10.0.19</p>
                 </div>
               </div>
               <ol className="list-decimal pl-4 space-y-1 text-slate-600 dark:text-slate-400">

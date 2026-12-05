@@ -10,7 +10,7 @@ interface TunnelProxyBrowserProps {
 
 export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
   isConnected,
-  activeNodeIp,
+  activeNodeName,
   sessionId = null,
 }) => {
   const [urlInput, setUrlInput] = useState('https://icanhazip.com');
@@ -27,7 +27,7 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
   const testUrls = [
     { label: 'Check Exit IP', url: 'https://icanhazip.com' },
     { label: 'IP Geo API', url: 'https://ipapi.co/json/' },
-    { label: 'Cloudflare Trace', url: 'https://1.1.1.1/cdn-cgi/trace' },
+    { label: 'Edge Trace', url: 'https://1.1.1.1/cdn-cgi/trace' },
     { label: 'Example.com', url: 'https://example.com' },
   ];
 
@@ -64,7 +64,7 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
           content: String(data.bodyPreview || '').slice(0, 1500),
           status: Number(data.status) || 200,
           proxiedBy: data.proxiedBy || 'NABZ-ANDROID-FETCH',
-          exitIp: isConnected ? `${activeNodeIp} (DNS Shield)` : 'Android Network',
+          exitIp: isConnected ? `${activeNodeName} (Shielded)` : 'Android Network',
           responseTimeMs: timeMs,
         });
         return;
@@ -84,7 +84,7 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
         content: String(data.bodyPreview || '').slice(0, 1500),
         status: Number(data.status) || response.status,
         proxiedBy: data.proxiedBy || 'NABZ-DIAGNOSTIC-FETCH',
-        exitIp: data.exitIp || activeNodeIp,
+        exitIp: isConnected ? `${activeNodeName} (Shielded)` : String(data.exitIp || 'Server-Egress'),
         responseTimeMs: timeMs,
       });
     } catch (err: any) {

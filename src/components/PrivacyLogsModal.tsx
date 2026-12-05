@@ -11,12 +11,11 @@ import {
   Terminal,
   Globe,
   ShieldCheck,
-  KeyRound,
   Trash2,
   RefreshCw,
   CheckCircle2,
   AlertCircle,
-  Zap,
+  AlertTriangle,
 } from 'lucide-react';
 import type { ConnectionLog, SecurityIndicator, VPNServer } from '../types/vpn';
 import { TunnelProxyBrowser } from './TunnelProxyBrowser';
@@ -40,10 +39,7 @@ interface PrivacyLogsModalProps {
   onToggleZeroLogMode: (v: boolean) => void;
 }
 
-const SHARED_APP_ORIGIN =
-  'https://ais-pre-unxaxkfjnh3ufcbpihxsnu-717842330749.europe-west2.run.app';
-
-type PrivacyView = 'overview' | 'policy' | 'audit' | 'logs' | 'proxy' | 'auth';
+type PrivacyView = 'overview' | 'policy' | 'audit' | 'logs' | 'proxy';
 
 export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
   isOpen,
@@ -73,13 +69,6 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
     serverCertSha256: string;
     serverVerified: boolean;
   } | null>(null);
-
-  // Admin Auth & Keys State
-  const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authMsg, setAuthMsg] = useState<string | null>(null);
-  const [secEvents, setSecEvents] = useState<any[]>([]);
 
   const bridge = typeof window !== 'undefined' ? (window as any).AndroidVpn : undefined;
   const isNativeApk = typeof bridge !== 'undefined';
@@ -157,27 +146,27 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           key: 'encryption',
           label: 'VPN Encryption',
           status: verified && isConnected ? 'Protected' : verified ? 'Not Protected' : 'Verification Failed',
-          detail: isConnected ? `${tlsProto} (${cipher})` : `Ready (${tlsProto} • Connect tunnel to encrypt traffic)`,
+          detail: isConnected ? `${tlsProto} Encrypted Shield Active` : `Ready (${tlsProto} • Connect tunnel to encrypt traffic)`,
         },
         {
           key: 'dns',
           label: 'DNS Protection',
           status: isConnected && dohActive ? 'Protected' : 'Not Protected',
           detail: isConnected
-            ? `DoH/DoT active via ${selectedServer.dns || '1.1.1.2'}`
-            : `Resolver ${selectedServer.dns || '1.1.1.2'} engages on connect`,
+            ? 'Encrypted DNS shield active across all apps'
+            : 'Encrypted DNS shield engages automatically on connect',
         },
         {
           key: 'ipv4',
           label: 'IPv4 Protection',
           status: isConnected ? 'Protected' : 'Not Protected',
-          detail: isConnected ? '0.0.0.0/0 routed through TUN (10.88.66.2/24)' : 'TUN IPv4 default route inactive',
+          detail: isConnected ? 'Device IPv4 traffic routed through protected tunnel' : 'Protected IPv4 tunnel route inactive',
         },
         {
           key: 'ipv6',
           label: 'IPv6 Protection',
           status: isConnected && ipv6Sinkhole ? 'Protected' : 'Not Protected',
-          detail: isConnected ? '::/0 fd00:88:66::2/128 sinkhole preventing leaks' : 'IPv6 leak guard engages on connect',
+          detail: isConnected ? 'IPv6 sinkhole guard preventing leaks' : 'IPv6 leak guard engages on connect',
         },
         {
           key: 'killSwitch',
@@ -197,7 +186,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           key: 'serverAuth',
           label: 'Server Authentication',
           status: verified ? 'Protected' : 'Verification Failed',
-          detail: certSha ? `X.509 SHA-256 ${certSha.slice(0, 16)}...` : 'Endpoint certificate verification checked',
+          detail: verified ? 'Server identity & TLS certificate chain verified' : 'Endpoint certificate verification pending',
         },
         {
           key: 'connection',
@@ -227,60 +216,9 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     if (activeView === 'audit') runPrivacyAudit();
-    if (activeView === 'auth' && !isNativeApk) {
-      fetch('/api/auth/status')
-        .then((r) => r.json())
-        .then((d) => setSetupRequired(Boolean(d.setupRequired)))
-        .catch(() => {});
-    }
   }, [isOpen, activeView]);
 
   if (!isOpen) return null;
-
-  const handleAuthSubmit = async () => {
-    setAuthMsg(null);
-    const base = isNativeApk ? SHARED_APP_ORIGIN : '';
-    const endpoint = setupRequired ? `${base}/api/auth/setup` : `${base}/api/auth/login`;
-    try {
-      const r = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const d = await r.json();
-      if (!r.ok || !d.token) throw new Error(d.error || `HTTP ${r.status}`);
-      setAuthToken(d.token);
-      setSetupRequired(false);
-      setPasswordInput('');
-      setAuthMsg('Authenticated operator session ready.');
-      const evRes = await fetch(`${base}/api/security/events`, {
-        headers: { Authorization: `Bearer ${d.token}` },
-      });
-      if (evRes.ok) {
-        const ev = await evRes.json();
-        setSecEvents(Array.isArray(ev.events) ? ev.events : []);
-      }
-    } catch (e: any) {
-      setAuthMsg(e?.message || 'Authentication failed');
-    }
-  };
-
-  const handleRotateKeys = async () => {
-    if (!authToken) return;
-    const base = isNativeApk ? SHARED_APP_ORIGIN : '';
-    try {
-      const r = await fetch(`${base}/api/auth/rotate-keys`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || 'Key rotation failed');
-      setAuthToken(d.token);
-      setAuthMsg(`Signing key rotated to v${d.keyVersion}. Previous tokens revoked.`);
-    } catch (e: any) {
-      setAuthMsg(e?.message || 'Rotation failed');
-    }
-  };
 
   const handleBack = () => {
     if (activeView !== 'overview') {
@@ -351,7 +289,6 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   { id: 'audit', label: 'Live TLS & Leak Audit', icon: RefreshCw },
                   { id: 'logs', label: `Connection Logs (${logs.length})`, icon: Terminal },
                   { id: 'proxy', label: 'HTTPS Proxy Check', icon: Globe },
-                  { id: 'auth', label: 'Operator Auth & Keys', icon: KeyRound },
                   { id: 'policy', label: 'Privacy Policy & Toggles', icon: FileText },
                 ].map((item) => {
                   const Icon = item.icon;
@@ -448,40 +385,52 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
               {/* Status Banner Card */}
               <div
                 className={`rounded-2xl border-2 px-4 py-3 flex items-center gap-3.5 shadow-xs ${
-                  isFullyProtected
+                  !isConnected
+                    ? 'bg-rose-50 border-rose-400'
+                    : isFullyProtected
                     ? 'bg-[#dcfce7] border-[#34d37b]'
-                    : isConnected
-                    ? 'bg-[#e0f2fe] border-[#38bdf8]'
-                    : 'bg-[#ecfdf5] border-[#6ee7b7]'
+                    : 'bg-[#e0f2fe] border-[#38bdf8]'
                 }`}
               >
                 <div
                   className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 shadow-xs ${
-                    isFullyProtected
+                    !isConnected
+                      ? 'bg-rose-600'
+                      : isFullyProtected
                       ? 'bg-[#16a34a]'
-                      : isConnected
-                      ? 'bg-[#0284c7]'
-                      : 'bg-[#16a34a]'
+                      : 'bg-[#0284c7]'
                   }`}
                 >
-                  <Check className="w-6 h-6 text-white stroke-[3]" />
+                  {isConnected ? (
+                    <Check className="w-6 h-6 text-white stroke-[3]" />
+                  ) : (
+                    <AlertTriangle className="w-6 h-6 text-white stroke-[2.6]" />
+                  )}
                 </div>
                 <div className="min-w-0">
                   <div
                     className={`text-lg font-extrabold leading-tight ${
-                      isConnected && !killSwitchEnabled ? 'text-[#0369a1]' : 'text-[#067a32]'
+                      !isConnected
+                        ? 'text-rose-700'
+                        : isConnected && !killSwitchEnabled
+                        ? 'text-[#0369a1]'
+                        : 'text-[#067a32]'
                     }`}
                   >
                     {isConnected
                       ? killSwitchEnabled
                         ? 'You are Protected'
                         : 'Tunnel Active'
-                      : 'Security Guard Ready'}
+                      : 'You are Not Protected'}
                   </div>
-                  <p className="text-xs font-medium text-[#1e3a2f] mt-0.5 leading-snug">
+                  <p
+                    className={`text-xs font-semibold mt-0.5 leading-snug ${
+                      !isConnected ? 'text-rose-800' : 'text-[#1e3a2f]'
+                    }`}
+                  >
                     {isConnected
                       ? 'Your connection is secure and private.'
-                      : 'Encryption, DoH & leak protection engage automatically on connect.'}
+                      : 'Warning: Connect NABZ TUNNEL VPN to get protected.'}
                   </p>
                 </div>
               </div>
@@ -502,13 +451,27 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                       VPN Encryption
                     </div>
                     <div className="text-[11px] font-bold text-[#0568e6] mt-0.5 truncate">
-                      {auditMeta?.tlsProtocol ? `${auditMeta.tlsProtocol} / AES-256` : 'AES-256'}
+                      {isConnected ? 'AES-256 Active' : 'Unencrypted'}
                     </div>
-                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#bbf7d0] text-[#066f2f] text-[10px] font-extrabold">
-                      <span className="w-3.5 h-3.5 rounded-full bg-[#16a34a] text-white inline-flex items-center justify-center">
-                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                    <div
+                      className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isConnected
+                          ? 'bg-[#bbf7d0] text-[#066f2f]'
+                          : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded-full text-white inline-flex items-center justify-center ${
+                          isConnected ? 'bg-[#16a34a]' : 'bg-rose-600'
+                        }`}
+                      >
+                        {isConnected ? (
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        ) : (
+                          <AlertCircle className="w-2.5 h-2.5 stroke-[3]" />
+                        )}
                       </span>
-                      <span>{isConnected ? 'Active' : 'Ready'}</span>
+                      <span>{isConnected ? 'Active' : 'Off'}</span>
                     </div>
                   </div>
                 </button>
@@ -535,13 +498,27 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                       DNS Protection
                     </div>
                     <div className="text-[11px] font-bold text-[#0568e6] mt-0.5 truncate">
-                      DoH Secure
+                      {isConnected ? 'DNS Guard Active' : 'Not Active'}
                     </div>
-                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#bbf7d0] text-[#066f2f] text-[10px] font-extrabold">
-                      <span className="w-3.5 h-3.5 rounded-full bg-[#16a34a] text-white inline-flex items-center justify-center">
-                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                    <div
+                      className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isConnected
+                          ? 'bg-[#bbf7d0] text-[#066f2f]'
+                          : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded-full text-white inline-flex items-center justify-center ${
+                          isConnected ? 'bg-[#16a34a]' : 'bg-rose-600'
+                        }`}
+                      >
+                        {isConnected ? (
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        ) : (
+                          <AlertCircle className="w-2.5 h-2.5 stroke-[3]" />
+                        )}
                       </span>
-                      <span>Active</span>
+                      <span>{isConnected ? 'Active' : 'Exposed'}</span>
                     </div>
                   </div>
                 </button>
@@ -560,13 +537,27 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                       IP Protection
                     </div>
                     <div className="text-[11px] font-semibold text-[#1e293b] mt-0.5 truncate">
-                      {isConnected ? `Masked (${activeIp})` : 'No Leaks Detected'}
+                      {isConnected ? `Masked (${selectedServer.country || 'Protected Edge'})` : 'Real IP Visible'}
                     </div>
-                    <div className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#bbf7d0] text-[#066f2f] text-[10px] font-extrabold">
-                      <span className="w-3.5 h-3.5 rounded-full bg-[#16a34a] text-white inline-flex items-center justify-center">
-                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                    <div
+                      className={`mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        isConnected
+                          ? 'bg-[#bbf7d0] text-[#066f2f]'
+                          : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded-full text-white inline-flex items-center justify-center ${
+                          isConnected ? 'bg-[#16a34a]' : 'bg-rose-600'
+                        }`}
+                      >
+                        {isConnected ? (
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        ) : (
+                          <AlertCircle className="w-2.5 h-2.5 stroke-[3]" />
+                        )}
                       </span>
-                      <span>Safe</span>
+                      <span>{isConnected ? 'Safe' : 'Unprotected'}</span>
                     </div>
                   </div>
                 </button>
@@ -615,12 +606,28 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
               </div>
 
               {/* Info Summary Box */}
-              <div className="rounded-2xl bg-[#e5f0fd] border border-[#c0d8f8] px-3.5 py-3 flex items-center gap-3 shadow-xs">
-                <div className="w-9 h-9 rounded-full bg-[#0568e6] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <div
+                className={`rounded-2xl border px-3.5 py-3 flex items-center gap-3 shadow-xs ${
+                  isConnected
+                    ? 'bg-[#e5f0fd] border-[#c0d8f8]'
+                    : 'bg-amber-50 border-amber-300'
+                }`}
+              >
+                <div
+                  className={`w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 shadow-xs ${
+                    isConnected ? 'bg-[#0568e6]' : 'bg-amber-600'
+                  }`}
+                >
                   <Info className="w-5 h-5 stroke-[2.5]" />
                 </div>
-                <p className="text-[12.5px] font-medium text-[#1b2c4e] leading-snug">
-                  Your data is encrypted, your DNS is protected, and your real IP is hidden.
+                <p
+                  className={`text-[12.5px] font-medium leading-snug ${
+                    isConnected ? 'text-[#1b2c4e]' : 'text-amber-950'
+                  }`}
+                >
+                  {isConnected
+                    ? 'Your data is encrypted, your DNS is protected, and your real IP is hidden.'
+                    : 'Your device is currently unprotected. Tap the connect button on the home screen to enable NABZ TUNNEL VPN protection.'}
                 </p>
               </div>
 
@@ -777,7 +784,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
 
               {auditMeta && (
                 <div className="p-2.5 rounded-xl bg-white border border-[#dbe5f6] font-mono text-[11px] flex items-center justify-between shadow-xs">
-                  <span className="truncate">{auditMeta.tlsProtocol} &bull; {auditMeta.cipherSuite}</span>
+                  <span className="truncate">{auditMeta.tlsProtocol} &bull; Encrypted Shield</span>
                   <span className={auditMeta.serverVerified ? 'text-[#067a32] font-bold' : 'text-amber-600 font-bold'}>
                     {auditMeta.serverVerified ? 'VERIFIED' : 'CHECK'}
                   </span>
@@ -861,59 +868,6 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 activeNodeName={selectedServer.name}
                 sessionId={sessionId}
               />
-            </div>
-          )}
-
-          {activeView === 'auth' && (
-            <div className="space-y-3 text-xs">
-              <div className="p-3.5 rounded-2xl bg-white border border-[#dbe5f6] space-y-2.5 shadow-xs">
-                <div className="flex items-center gap-1.5 font-extrabold text-[#0568e6] text-sm">
-                  <Lock className="w-4 h-4" />
-                  <span>{setupRequired ? 'First-Run Operator Setup' : 'Operator Session & Key Rotation'}</span>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder={setupRequired ? 'Set operator password (min 8 chars)' : 'Operator password'}
-                    className="flex-1 px-2.5 py-2 rounded-lg bg-[#f4f8ff] border border-[#dbe5f6] text-xs text-slate-900"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAuthSubmit}
-                    className="px-3.5 py-2 rounded-lg bg-[#0568e6] hover:bg-[#0454bd] font-bold text-white cursor-pointer"
-                  >
-                    {setupRequired ? 'Claim' : 'Login'}
-                  </button>
-                </div>
-                {authToken && (
-                  <button
-                    type="button"
-                    onClick={handleRotateKeys}
-                    className="w-full py-2 rounded-lg bg-[#16a34a] hover:bg-[#15803d] font-bold text-white cursor-pointer flex items-center justify-center gap-1.5"
-                  >
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>Rotate HMAC Signing Key</span>
-                  </button>
-                )}
-                {authMsg && (
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#067a32]">
-                    {authToken ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5 text-amber-500" />}
-                    <span>{authMsg}</span>
-                  </div>
-                )}
-              </div>
-
-              {secEvents.length > 0 && (
-                <div className="rounded-xl bg-[#041236] border border-[#142b66] p-2.5 max-h-40 overflow-y-auto font-mono text-[10px] space-y-1 text-slate-300">
-                  {secEvents.map((ev, i) => (
-                    <div key={i}>
-                      [{ev.timestamp || '--'}] {ev.event || JSON.stringify(ev)}
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </div>

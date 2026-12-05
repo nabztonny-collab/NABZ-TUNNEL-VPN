@@ -25,6 +25,7 @@ import {
   parseOvpnTextToServer,
   parseTunnelUriToServer,
 } from '../src/utils/tunnelParser';
+import { validateUpdateOriginInput } from '../src/utils/updateOrigin';
 import { createNabzApp } from '../server';
 
 describe('Security, SSRF & Network Utilities', () => {
@@ -57,6 +58,14 @@ describe('Security, SSRF & Network Utilities', () => {
 
     const publicUrl = await validatePublicHttpsUrl('https://1.1.1.2/dns-query');
     assert.equal(publicUrl.ok, true);
+
+    assert.deepEqual(validateUpdateOriginInput('https://nabz-app-xyz.run.app/api/updates/manifest'), {
+      ok: true,
+      origin: 'https://nabz-app-xyz.run.app',
+    });
+    assert.equal(validateUpdateOriginInput('http://nabz-app-xyz.run.app').ok, false);
+    assert.equal(validateUpdateOriginInput('https://127.0.0.1').ok, false);
+    assert.equal(validateUpdateOriginInput('https://169.254.169.254').ok, false);
   });
 
   it('computes adaptive MTU and matching TCP MSS across LTE, Wi-Fi, and constrained links', () => {
@@ -118,6 +127,7 @@ describe('Security, SSRF & Network Utilities', () => {
   it('restores classic server/payload entries backed by public endpoints and escapes XML metacharacters in Apple .mobileconfig', () => {
     assert.ok(LEGACY_CARRIER_AUDIT_ENTRIES.length >= 3);
     assert.ok(SERVERS_DATA.some((s) => s.id === 'super-speed' && !isPrivateOrReservedIp(s.ip)));
+    assert.equal(SERVERS_DATA.some((s) => /cloudflare|vpngate|quad9|adguard|controld|opendns/i.test(s.name)), false);
     const nativePayloads = NETWORK_PAYLOADS_DATA.filter((p) => p.supportedInNativeEngine);
     assert.ok(nativePayloads.length >= 5);
     assert.ok(nativePayloads.every((p) => p.dnsIp && !isPrivateOrReservedIp(p.dnsIp)));
@@ -154,7 +164,7 @@ describe('Security, SSRF & Network Utilities', () => {
   });
 
   it('builds and verifies SHA-256 signed configuration bundles and rejects tampering or private IPs', () => {
-    const bundle = buildVerifiedConfigBundle('19.0.71', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-01T00:00:00.000Z');
+    const bundle = buildVerifiedConfigBundle('10.0.13', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-01T00:00:00.000Z');
     const okCheck = validateConfigBundle(bundle);
     assert.equal(okCheck.ok, true);
 
@@ -165,7 +175,7 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(validateConfigBundle(tamperedIp).ok, false);
 
     const tamperedPriv = buildVerifiedConfigBundle(
-      '19.0.71',
+      '10.0.13',
       SERVERS_DATA.map((s, idx) => (idx === 1 ? { ...s, ip: '127.0.0.1', provisioned: true } : s)),
       NETWORK_PAYLOADS_DATA
     );
@@ -204,6 +214,16 @@ describe('Security, SSRF & Network Utilities', () => {
       assert.equal(ovpn.server.youtubeAdFreeRegion, true);
       assert.equal(ovpn.server.port, 1194);
     }
+
+    const hy2 = parseTunnelUriToServer('hy2://secret-pass@1.1.1.2:443?sni=security.cloudflare-dns.com#Hysteria-MD');
+    assert.equal(hy2.ok, true);
+    if (hy2.ok) {
+      assert.equal(hy2.server.tunnelMode, 'hysteria2');
+      assert.equal(hy2.server.category, 'hysteria-tunnel');
+      assert.equal(hy2.server.youtubeAdFreeRegion, true);
+    }
+    const embeddedHysteria = SERVERS_DATA.filter((s) => s.category === 'hysteria-tunnel');
+    assert.ok(embeddedHysteria.length >= 6);
   });
 });
 
@@ -298,13 +318,18 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const gwData = await gwRes.json();
     assert.equal(gwData.gateways.length, 5);
 
-    // 9. Update manifest endpoint returns v19.0.71 / 190074 with valid configBundle
-    const manifestRes = await fetch(`${baseUrl}/api/updates/manifest`);
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.19 / 190081 with CORS header and valid configBundle
+    const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
+    assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '19.0.71');
-    assert.equal(manifest.latestVersionCode, 190074);
+    assert.equal(manifest.latestVersion, '10.0.19');
+    assert.equal(manifest.latestVersionCode, 190081);
+    assert.equal(manifest.apkUrl, '/updates/latest.apk');
     assert.equal(validateConfigBundle(manifest.configBundle).ok, true);
+
+    const legacyManifestRes = await fetch(`${baseUrl}/api/updates/manifest`);
+    assert.equal(legacyManifestRes.status, 200);
 
     // 10. Privacy TLS audit check
     const auditRes = await fetch(`${baseUrl}/api/privacy/audit?ip=1.1.1.2&host=security.cloudflare-dns.com&port=443`);

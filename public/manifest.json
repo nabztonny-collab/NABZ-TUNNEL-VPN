@@ -3,7 +3,7 @@
   "name": "NABZ TUNNEL VPN Cross-Platform",
   "short_name": "NABZ VPN",
   "description": "NABZ TUNNEL VPN Android VpnService and Encrypted DNS (DoH/DoT) + V2Ray TLS 1.3 client by Nabz Technologies.",
-  "theme_color": "#d9008f",
+  "theme_color": "#ab1d96",
   "background_color": "#0d0d12",
   "display": "standalone",
   "start_url": "/",

@@ -30,11 +30,11 @@ class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-[#111827] text-white flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-pink-500/60 shadow-lg mb-4 bg-slate-900">
+          <div className="w-16 h-16 rounded-full overflow-hidden shadow-lg mb-4">
             <img
-              src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+              src="./nabz-badge-circle.png"
               alt="NABZ Logo"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain"
             />
           </div>
           <h2 className="text-xl font-bold tracking-tight mb-2">NABZ TUNNEL VPN</h2>

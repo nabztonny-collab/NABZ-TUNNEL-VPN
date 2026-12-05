@@ -21,11 +21,11 @@ export const WelcomePopupModal: React.FC<WelcomePopupModalProps> = ({
           <div className="flex items-center justify-between gap-1.5 relative z-10">
             {/* Left Tilted Badge */}
             <div className="-rotate-6 w-11 rounded-lg bg-[#0b1f5c]/90 border border-cyan-300/40 px-1 py-1 flex flex-col items-center shadow-sm">
-              <div className="w-4 h-4 rounded-full bg-white overflow-hidden border border-white/80 mb-0.5">
+              <div className="w-4 h-4 rounded-full overflow-hidden mb-0.5">
                 <img
-                  src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+                  src="./nabz-badge-circle.png"
                   alt="NABZ"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               </div>
               <span className="text-[5px] font-extrabold leading-none tracking-tight text-white uppercase">
@@ -34,11 +34,11 @@ export const WelcomePopupModal: React.FC<WelcomePopupModalProps> = ({
             </div>
 
             {/* Center Emblem */}
-            <div className="w-11 h-11 rounded-full bg-white border-2 border-white ring-1 ring-cyan-300/80 shadow-md overflow-hidden shrink-0">
+            <div className="w-11 h-11 rounded-full shadow-md overflow-hidden shrink-0">
               <img
-                src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+                src="./nabz-badge-circle.png"
                 alt="NABZ TUNNEL VPN"
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain"
               />
             </div>
 

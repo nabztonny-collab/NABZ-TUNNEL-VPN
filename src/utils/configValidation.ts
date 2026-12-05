@@ -127,3 +127,49 @@ export async function validateConfigBundleBrowser(
     },
   };
 }
+
+export function hasConfigBundleContentChanged(
+  remoteBundle: ConfigBundlePayload | undefined | null,
+  currentServers: VPNServer[],
+  currentPayloads: NetworkPayload[]
+): boolean {
+  if (!remoteBundle || !Array.isArray(remoteBundle.servers) || !Array.isArray(remoteBundle.payloads)) {
+    return false;
+  }
+  const serverKey = (s: VPNServer) =>
+    `${s.id}|${s.name}|${s.ip}|${s.port}|${s.host || ''}|${s.dns || ''}|${s.tunnelMode || ''}|${s.category || ''}`;
+  const payloadKey = (p: NetworkPayload) =>
+    `${p.id}|${p.name}|${p.sniBugHost}|${p.dnsIp}|${p.protocol}|${p.recommendedPort}`;
+
+  const localServerMap = new Map<string, string>();
+  for (const s of currentServers) {
+    if (s && s.id && !s.id.startsWith('custom-') && !s.id.startsWith('ovpn-')) {
+      localServerMap.set(s.id, serverKey(s));
+    }
+  }
+  const remoteServerMap = new Map<string, string>();
+  for (const s of remoteBundle.servers) {
+    if (s && s.id) {
+      remoteServerMap.set(s.id, serverKey(s));
+    }
+  }
+  if (localServerMap.size !== remoteServerMap.size) return true;
+  for (const [id, sig] of remoteServerMap.entries()) {
+    if (localServerMap.get(id) !== sig) return true;
+  }
+
+  const localPayloadMap = new Map<string, string>();
+  for (const p of currentPayloads) {
+    if (p && p.id) localPayloadMap.set(p.id, payloadKey(p));
+  }
+  const remotePayloadMap = new Map<string, string>();
+  for (const p of remoteBundle.payloads) {
+    if (p && p.id) remotePayloadMap.set(p.id, payloadKey(p));
+  }
+  if (localPayloadMap.size !== remotePayloadMap.size) return true;
+  for (const [id, sig] of remotePayloadMap.entries()) {
+    if (localPayloadMap.get(id) !== sig) return true;
+  }
+  return false;
+}
+

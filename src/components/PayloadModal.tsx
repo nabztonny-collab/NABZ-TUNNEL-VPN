@@ -20,10 +20,8 @@ export const PayloadModal: React.FC<PayloadModalProps> = ({
   onSelectPayload,
   isLocked = false,
 }) => {
-  const [customHost, setCustomHost] = useState(
-    selectedPayload.sniBugHost || 'security.cloudflare-dns.com'
-  );
-  const [customDnsIp, setCustomDnsIp] = useState(selectedPayload.dnsIp || '1.1.1.2');
+  const [customHost, setCustomHost] = useState('');
+  const [customDnsIp, setCustomDnsIp] = useState('');
   const [customStrict, setCustomStrict] = useState(selectedPayload.strictEncryptedDns ?? true);
 
   if (!isOpen) return null;
@@ -32,7 +30,7 @@ export const PayloadModal: React.FC<PayloadModalProps> = ({
     if (isLocked) return;
     onSelectPayload({
       ...base,
-      sniBugHost: customHost.trim() || 'security.cloudflare-dns.com',
+      sniBugHost: customHost.trim() || base.sniBugHost || 'edge.nabz-shield.net',
       dnsIp: customDnsIp.trim() || '1.1.1.2',
       strictEncryptedDns: customStrict,
     });
@@ -67,7 +65,7 @@ export const PayloadModal: React.FC<PayloadModalProps> = ({
                   isLocked && isSelected
                     ? 'bg-emerald-50/70'
                     : isSelected
-                    ? 'bg-pink-50/70'
+                    ? 'bg-fuchsia-50/80'
                     : ''
                 }`}
               >
@@ -140,13 +138,13 @@ export const PayloadModal: React.FC<PayloadModalProps> = ({
                         type="checkbox"
                         checked={customStrict}
                         onChange={(e) => setCustomStrict(e.target.checked)}
-                        className="accent-pink-600"
+                        className="accent-[#ab1d96]"
                       />
                     </label>
                     <button
                       type="button"
                       onClick={() => handleApplyCustom(pld)}
-                      className="w-full py-2 rounded-lg bg-[#e6007a] hover:opacity-95 text-white font-bold text-xs cursor-pointer"
+                      className="w-full py-2 rounded-lg bg-[#ab1d96] hover:opacity-95 text-white font-bold text-xs cursor-pointer"
                     >
                       Save Custom Endpoint
                     </button>

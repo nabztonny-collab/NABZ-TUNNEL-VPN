@@ -1,18 +1,16 @@
 import React from 'react';
 import { ConnectionState } from '../types/vpn';
-import { Power, AlertCircle, Wifi } from 'lucide-react';
+import { Power, Wifi } from 'lucide-react';
 
 interface ConnectButtonProps {
   status: ConnectionState;
   onToggle: () => void;
-  errorMessage?: string | null;
   pingMs?: number | null;
 }
 
 export const ConnectButton: React.FC<ConnectButtonProps> = ({
   status,
   onToggle,
-  errorMessage,
   pingMs = null,
 }) => {
   const isConnecting =
@@ -24,23 +22,17 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({
     status === 'reconnecting';
 
   const isConnected = status === 'connected';
-  const isError = status === 'error';
 
-  const statusText =
-    status === 'reconnecting'
-      ? 'WAIT'
-      : isConnecting
-      ? 'WAIT'
-      : isConnected
-      ? 'STOP'
-      : isError
-      ? 'RETRY'
-      : 'START';
+  const statusText = isConnecting
+    ? 'WAIT'
+    : isConnected
+    ? 'STOP'
+    : 'START';
 
   return (
     <div className="w-full flex flex-col items-center justify-center select-none">
       {/* Outer translucent bezel ring */}
-      <div className="relative flex items-center justify-center w-[128px] h-[128px] rounded-full bg-black/22 p-[6px] shadow-[inset_0_2px_6px_rgba(0,0,0,0.45)]">
+      <div className="relative flex items-center justify-center w-[clamp(96px,14.5dvh,128px)] h-[clamp(96px,14.5dvh,128px)] rounded-full bg-black/22 p-[5px] shadow-[inset_0_2px_6px_rgba(0,0,0,0.45)]">
         {isConnecting && (
           <div className="absolute inset-0 rounded-full border-2 border-white/80 border-t-transparent animate-spin pointer-events-none" />
         )}
@@ -65,11 +57,11 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({
 
           <div className="relative z-10 flex flex-col items-center justify-center pt-0.5">
             <Power
-              className={`w-10 h-10 text-white stroke-[2.5] drop-shadow-xs ${
+              className={`w-[clamp(28px,4.4dvh,40px)] h-[clamp(28px,4.4dvh,40px)] text-white stroke-[2.5] drop-shadow-xs ${
                 isConnecting ? 'animate-pulse' : 'group-hover:scale-105 transition-transform'
               }`}
             />
-            <span className="mt-0.5 font-bold uppercase tracking-wider text-[15px] leading-tight text-white drop-shadow-xs">
+            <span className="mt-0.5 font-bold uppercase tracking-wider text-[clamp(12px,1.9dvh,15px)] leading-tight text-white drop-shadow-xs">
               {statusText}
             </span>
           </div>
@@ -81,13 +73,6 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({
         <Wifi className="w-3.5 h-3.5 text-white" />
         <span>Ping: {typeof pingMs === 'number' && pingMs > 0 ? `${pingMs}ms` : '--ms'}</span>
       </div>
-
-      {isError && errorMessage && (
-        <div className="mt-1 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-950/90 border border-rose-300/40 text-rose-100 text-[11px] max-w-xs">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-300" />
-          <span className="truncate">{errorMessage}</span>
-        </div>
-      )}
     </div>
   );
 };

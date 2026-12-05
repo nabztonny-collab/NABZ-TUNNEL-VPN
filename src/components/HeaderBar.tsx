@@ -16,8 +16,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleSound,
 }) => {
   return (
-    <header className="w-full flex flex-col items-center gap-2 pt-1 text-white select-none">
-      <p className="text-[15px] font-bold tracking-tight text-white text-center drop-shadow-xs">
+    <header className="w-full flex flex-col items-center gap-1.5 pt-0.5 text-white select-none">
+      <p className="text-[clamp(12px,1.9dvh,15px)] font-bold tracking-tight text-white text-center drop-shadow-xs">
         Developed By : Nabz Technologies
       </p>
 
@@ -33,7 +33,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             title="Magenta Theme (M)"
             className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
               theme === 'magenta'
-                ? 'bg-[#ff0090] text-white shadow-sm'
+                ? 'bg-[#ab1d96] text-white shadow-sm ring-1 ring-white/40'
                 : 'text-white/85 hover:text-white'
             }`}
           >
@@ -45,13 +45,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             title="Dark Theme (D)"
             className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
               theme === 'dark'
-                ? 'bg-slate-900 text-white shadow-sm ring-1 ring-white/40'
+                ? 'bg-[#22112e] text-white shadow-sm ring-1 ring-white/40'
                 : 'text-white/85 hover:text-white'
             }`}
           >
             D
           </button>
-          <span className="h-4 w-px bg-white/25 mx-0.5" aria-hidden="true" />
           <button
             type="button"
             onClick={() => onSelectTheme('green')}

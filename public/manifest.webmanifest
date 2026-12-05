@@ -3,7 +3,7 @@
   "name": "NABZ TUNNEL VPN Cross-Platform",
   "short_name": "NABZ VPN",
   "description": "Cross-platform Tunnel VPN client and profile generator for Android and Apple iOS/macOS with Hysteria, V2Ray, WireGuard, and Hotshare.",
-  "theme_color": "#d9008f",
+  "theme_color": "#ab1d96",
   "background_color": "#0d0d12",
   "display": "standalone",
   "start_url": "/",

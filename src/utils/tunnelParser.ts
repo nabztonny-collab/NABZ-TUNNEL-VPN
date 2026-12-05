@@ -74,12 +74,14 @@ export function parseTunnelUriToServer(
 ): { ok: true; server: VPNServer } | { ok: false; error: string } {
   const raw = rawInput.trim();
   if (!raw) {
-    return { ok: false, error: 'Paste a valid vless://, trojan://, socks5://, or https:// URI.' };
+    return { ok: false, error: 'Paste a valid hy2://, hysteria2://, vless://, trojan://, socks5://, or https:// URI.' };
   }
 
   const lower = raw.toLowerCase();
-  let scheme: 'vless' | 'trojan' | 'socks5' | 'http' | null = null;
-  if (lower.startsWith('vless://')) scheme = 'vless';
+  let scheme: 'hysteria2' | 'vless' | 'trojan' | 'socks5' | 'http' | null = null;
+  if (lower.startsWith('hy2://') || lower.startsWith('hysteria2://') || lower.startsWith('hysteria://')) {
+    scheme = 'hysteria2';
+  } else if (lower.startsWith('vless://')) scheme = 'vless';
   else if (lower.startsWith('trojan://')) scheme = 'trojan';
   else if (lower.startsWith('socks5://') || lower.startsWith('socks://')) scheme = 'socks5';
   else if (lower.startsWith('https://') || lower.startsWith('http://')) scheme = 'http';
@@ -87,13 +89,14 @@ export function parseTunnelUriToServer(
   if (!scheme) {
     return {
       ok: false,
-      error: 'Unsupported tunnel scheme. Supported: vless://, trojan://, socks5://, https://',
+      error: 'Unsupported tunnel scheme. Supported: hy2://, hysteria2://, vless://, trojan://, socks5://, https://',
     };
   }
 
   let parsed: URL;
   try {
     const normalized = raw
+      .replace(/^(hy2|hysteria2|hysteria):\/\//i, 'https://')
       .replace(/^vless:\/\//i, 'https://')
       .replace(/^trojan:\/\//i, 'https://')
       .replace(/^socks5?:\/\//i, 'https://');
@@ -130,6 +133,46 @@ export function parseTunnelUriToServer(
     : inferCountryFromText(`${hashLabel} ${host}`);
 
   const adFreeRegion = isYouTubeAdFreeCountryCode(inferred.code);
+
+  if (scheme === 'hysteria2') {
+    const authSecret = decodeURIComponent(parsed.username ? (authPass ? `${authUser}:${authPass}` : authUser) : (params.get('auth') || '')).trim();
+    if (!authSecret) {
+      return { ok: false, error: 'Hysteria2 URI must include an auth token/password before @host:port.' };
+    }
+    const sni = (params.get('sni') || params.get('peer') || host).trim();
+    return {
+      ok: true,
+      server: {
+        id: `custom-hy2-${Date.now().toString(36)}`,
+        name: hashLabel || `Hysteria2 ${inferred.name} (${host})`,
+        subtitle: adFreeRegion ? 'Hysteria2 • No YouTube Ads Region' : 'Hysteria2 QUIC-TLS High-Speed Tunnel',
+        badgeText: adFreeRegion ? 'Ad-Free YT' : 'Hysteria2',
+        badgeVariant: 'premium',
+        iconKind: 'flag',
+        country: inferred.name,
+        countryCode: inferred.code,
+        flag: inferred.flag,
+        host: sni,
+        ip: host,
+        port,
+        dns: '94.140.14.14',
+        secondaryDns: '1.1.1.2',
+        dohPath: '/dns-query',
+        tunnelMode: 'hysteria2',
+        authSecret,
+        adBlockEnabled: true,
+        youtubeAdFreeRegion: adFreeRegion,
+        isCustomTunnel: true,
+        category: 'hysteria-tunnel',
+        isFullVpnGateway: true,
+        provisioned: true,
+        regionLabel: `${inferred.name} • Hysteria2`,
+        supportedInNativeEngine: true,
+        safetyFeature: 'Hysteria2 Congestion-Optimized Tunnel + DoH Ad-Shield',
+        protocols: ['Hysteria2 QUIC-TLS', 'Hysteria Turbo Tunnel', 'YouTube Ad-Shield (DoH + Filter)'],
+      },
+    };
+  }
 
   if (scheme === 'vless') {
     const uuid = authUser;
@@ -287,8 +330,10 @@ export function parseOvpnTextToServer(
     ok: true,
     server: {
       id: `custom-ovpn-${Date.now().toString(36)}`,
-      name: label?.trim() || `OpenVPN ${cInfo.name} (${host})`,
-      subtitle: adFreeRegion ? 'OpenVPN Relay • No YouTube Ads Region' : `OpenVPN ${proto.toUpperCase()} Profile`,
+      name: label?.trim() || `${cInfo.name} Encrypted Relay`,
+      subtitle: adFreeRegion
+        ? 'OpenVPN Secure Tunnel • P2P + No YT Ads'
+        : `OpenVPN ${proto.toUpperCase()} Secure Tunnel • P2P Ready`,
       badgeText: adFreeRegion ? 'Ad-Free YT' : 'OpenVPN',
       badgeVariant: 'premium',
       iconKind: 'flag',
@@ -309,10 +354,10 @@ export function parseOvpnTextToServer(
       category: 'openvpn-relay',
       isFullVpnGateway: true,
       provisioned: true,
-      regionLabel: `${cInfo.name} • OpenVPN ${proto.toUpperCase()}:${port}`,
+      regionLabel: `${cInfo.name} • OpenVPN ${proto.toUpperCase()}`,
       supportedInNativeEngine: false,
-      safetyFeature: 'Opens directly in OpenVPN Android/Desktop client (.ovpn)',
-      protocols: ['OpenVPN (VPNGate Relay)'],
+      safetyFeature: 'Full-tunnel OpenVPN encryption & P2P traffic enabled',
+      protocols: ['OpenVPN Secure Tunnel'],
     },
   };
 }

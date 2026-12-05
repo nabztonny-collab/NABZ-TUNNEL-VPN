@@ -321,25 +321,14 @@ export const OperatorIcon: React.FC<OperatorIconProps> = ({
   if (kind === 'airtel') {
     return (
       <div
-        className={`${sizeClass} rounded-full bg-white border border-slate-200 flex flex-col items-center justify-center shrink-0 overflow-hidden shadow-xs`}
+        className={`${sizeClass} rounded-full bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden shadow-xs p-0.5`}
       >
-        <svg viewBox="0 0 36 30" className="w-6 h-5" aria-hidden="true">
-          <path
-            d="M11 21c-2.5 0-4.2-1.7-3.4-4.2 1-3.3 5.7-6.6 11-7.4 3.4-.5 5.4 1.1 4.4 3.4-.8 1.9-3.4 3.3-6.5 3.3-1.4 0-2.5-.4-3.1-1 .7 1.8 2.8 2.9 5.5 2.6 4-.4 7.7-3.3 8.9-6.6 1.3-3.6-.8-6.4-4.9-6.1-5.8.4-13.5 5.5-15.4 10.9-1.2 3.4.5 6.3 3.9 6.3 1.4 0 2.8-.4 3.9-1.1l-.9-1.3c-.9.7-2.2 1.2-3.4 1.2z"
-            fill="#e40000"
-          />
-          <text
-            x="18"
-            y="27"
-            textAnchor="middle"
-            fontSize="7.5"
-            fontWeight="800"
-            fontFamily="sans-serif"
-            fill="#e40000"
-          >
-            airtel
-          </text>
-        </svg>
+        <img
+          src="./assets/aistudio/image_f640916e.png"
+          alt="Airtel"
+          className="w-full h-full object-contain"
+          draggable={false}
+        />
       </div>
     );
   }
@@ -372,12 +361,12 @@ export const OperatorIcon: React.FC<OperatorIconProps> = ({
 
   return (
     <div
-      className={`${sizeClass} rounded-full bg-white border border-slate-200 overflow-hidden flex items-center justify-center shrink-0 shadow-xs`}
+      className={`${sizeClass} rounded-full overflow-hidden flex items-center justify-center shrink-0`}
     >
       <img
-        src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+        src="./nabz-badge-circle.png"
         alt="NABZ"
-        className="w-full h-full object-cover"
+        className="w-full h-full object-contain"
         draggable={false}
       />
     </div>

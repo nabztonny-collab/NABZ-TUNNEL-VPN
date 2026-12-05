@@ -64,4 +64,12 @@ html, body {
 .nabz-viewport {
   min-height: 100vh;
   min-height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+  overflow-x: hidden;
+}
+
+@media (max-height: 620px) {
+  .nabz-compact-stack {
+    gap: 0.25rem !important;
+  }
 }

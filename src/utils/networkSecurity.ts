@@ -1,8 +1,8 @@
 import crypto from 'crypto';
 import net from 'net';
 import dns from 'dns';
-import { REGIONAL_GATEWAY_SLOTS } from '../data/vpnData';
-import type { ConnectivityClassification, VPNServer } from '../types/vpn';
+import { REGIONAL_GATEWAY_SLOTS } from '../data/vpnData.ts';
+import type { ConnectivityClassification, VPNServer } from '../types/vpn.ts';
 
 export function isPrivateOrReservedIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
@@ -304,8 +304,13 @@ export function classifyServerProbeState(args: {
 
 export class SlidingWindowRateLimiter {
   private buckets = new Map<string, number[]>();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
 
-  constructor(private readonly maxRequests: number, private readonly windowMs: number) {}
+  constructor(maxRequests: number, windowMs: number) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
 
   check(key: string, now = Date.now()): { allowed: boolean; remaining: number; retryAfterSec: number } {
     const cutoff = now - this.windowMs;

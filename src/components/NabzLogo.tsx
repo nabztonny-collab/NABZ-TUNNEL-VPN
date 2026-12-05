@@ -9,7 +9,7 @@ interface NabzLogoProps {
 
 export const NabzLogo: React.FC<NabzLogoProps> = ({
   size,
-  className = 'w-28 h-28',
+  className = 'w-[clamp(72px,11.5dvh,112px)] h-[clamp(72px,11.5dvh,112px)]',
   isConnecting = false,
   isConnected = false,
 }) => {
@@ -27,11 +27,11 @@ export const NabzLogo: React.FC<NabzLogoProps> = ({
         />
       )}
 
-      <div className="w-full h-full rounded-full bg-white border-[3px] border-slate-200 shadow-[0_8px_24px_rgba(0,0,0,0.35)] overflow-hidden flex items-center justify-center">
+      <div className="w-full h-full rounded-full shadow-[0_8px_24px_rgba(0,0,0,0.35)] overflow-hidden flex items-center justify-center">
         <img
-          src="./assets/aistudio/NABZ_VPN_LOGO_UPDTD_787e0458.png"
+          src="./nabz-badge-circle.png"
           alt="NABZ TUNNEL VPN Emblem"
-          className="w-full h-full object-cover rounded-full"
+          className="w-full h-full object-contain rounded-full"
           draggable={false}
         />
       </div>

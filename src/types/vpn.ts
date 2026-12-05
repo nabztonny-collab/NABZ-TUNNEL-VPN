@@ -1,4 +1,11 @@
 export type TunnelProtocol =
+  | 'NABZ Turbo Tunnel'
+  | 'Encrypted Shield'
+  | 'YouTube Ad-Shield'
+  | 'NABZ Secure Tunnel'
+  | 'NABZ Media Shield'
+  | 'Hysteria Turbo Tunnel'
+  | 'Hysteria2 QUIC-TLS'
   | 'Hysteria Http'
   | 'Encrypted DNS Shield (DoH/DoT)'
   | 'YouTube Ad-Shield (DoH + Filter)'
@@ -10,12 +17,14 @@ export type TunnelProtocol =
   | 'V2Ray Trojan-TLS'
   | 'SOCKS5 Tunnel'
   | 'HTTP CONNECT Tunnel'
-  | 'OpenVPN (VPNGate Relay)'
+  | 'OpenVPN Secure Tunnel'
   | 'WireGuard (Authorized Gateway)'
   | 'WireGuard (Export Only)'
   | 'Hysteria 2 (Export Only)';
 
 export type TunnelMode =
+  | 'hysteria-http'
+  | 'hysteria2'
   | 'dns-shield'
   | 'vless-ws-tls'
   | 'vless-tls'
@@ -61,7 +70,7 @@ export interface VPNServer {
   operator?: string;
   sessions?: number;
   isCustomTunnel?: boolean;
-  category: 'dns-shield' | 'vpn-gateway' | 'custom-dns' | 'v2ray-tunnel' | 'openvpn-relay';
+  category: 'hysteria-tunnel' | 'dns-shield' | 'vpn-gateway' | 'custom-dns' | 'v2ray-tunnel' | 'openvpn-relay';
   isFullVpnGateway: boolean;
   provisioned: boolean;
   regionLabel?: string;
