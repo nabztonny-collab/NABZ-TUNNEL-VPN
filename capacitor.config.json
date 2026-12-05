@@ -3,12 +3,19 @@
   "appName": "NABZ TUNNEL VPN",
   "webDir": "dist",
   "server": {
-    "androidScheme": "https"
+    "androidScheme": "https",
+    "iosScheme": "https"
   },
   "android": {
+    "allowMixedContent": false,
     "buildOptions": {
       "keystorePath": "",
-      "releaseType": "APK"
+      "releaseType": "AAB"
     }
+  },
+  "ios": {
+    "scheme": "NABZ TUNNEL VPN",
+    "contentInset": "automatic",
+    "limitsNavigationsToAppBoundDomains": true
   }
 }

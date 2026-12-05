@@ -21,9 +21,9 @@ import {
 } from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '10.0.20';
-const APP_VERSION_CODE = 190082;
-const CONFIG_VERSION = '10.0.20';
+const APP_VERSION = '10.0.21';
+const APP_VERSION_CODE = 190083;
+const CONFIG_VERSION = '10.0.21';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -296,12 +296,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     });
   };
 
-  // Multi-sample probe measuring avg RTT, jitter, and packet loss
-  const probeTcpMulti = async (host: string, port: number, samples = 3, timeoutMs = 1800) => {
-    const checks: ProbeSample[] = [];
-    for (let i = 0; i < samples; i++) {
-      checks.push(await probeTcpEndpoint(host, port, timeoutMs));
-    }
+  // Parallel multi-sample probe measuring avg RTT, jitter, and packet loss with minimal latency
+  const probeTcpMulti = async (host: string, port: number, samples = 3, timeoutMs = 1200) => {
+    const checks: ProbeSample[] = await Promise.all(
+      Array.from({ length: Math.max(1, samples) }, () => probeTcpEndpoint(host, port, timeoutMs))
+    );
     return computePacketLossAndJitter(checks);
   };
 
@@ -849,6 +848,46 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     });
   });
 
+  // 4b. ACTIVE AUTO-SELECT SERVER BENCHMARK (Probes all provisioned concrete nodes in parallel)
+  app.post('/api/nodes/best', async (_req, res) => {
+    const candidates = VPN_NODES.filter((n) => n.id !== 'auto-select' && n.provisioned && n.ip);
+    const probes = await Promise.all(
+      candidates.map(async (c) => ({
+        node: c,
+        metrics: await probeTcpMulti(c.ip, c.port, 2, 1100),
+      }))
+    );
+    const best = selectBestEndpoint(
+      probes.map((p) => ({
+        nodeId: p.node.id,
+        reachable: p.metrics.reachable,
+        avgLatencyMs: p.metrics.avgLatencyMs,
+        jitterMs: p.metrics.jitterMs,
+        packetLossPct: p.metrics.packetLossPct,
+      }))
+    );
+    if (!best) {
+      return res.status(502).json({
+        ok: false,
+        error: 'No reachable servers detected during active benchmark.',
+        probedCount: probes.length,
+      });
+    }
+    const chosen = probes.find((p) => p.node.id === best.nodeId)!;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      bestNodeId: chosen.node.id,
+      bestNodeName: chosen.node.name,
+      country: chosen.node.country,
+      countryCode: chosen.node.countryCode,
+      ping: chosen.metrics.avgLatencyMs,
+      jitterMs: chosen.metrics.jitterMs,
+      packetLossPct: chosen.metrics.packetLossPct,
+      probedCount: probes.length,
+    });
+  });
+
   // 5. WEB DIAGNOSTIC PROBE HANDSHAKE
   app.post('/api/tunnel/connect', async (req, res) => {
     const nodeId = typeof req.body?.nodeId === 'string' ? req.body.nodeId : 'auto-select';
@@ -899,13 +938,14 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       return res.status(400).json({ status: 'error', error: 'Invalid or unprovisioned server selection' });
     }
 
+    const isAutoSelect = node.id === 'auto-select';
     let metrics: { reachable: boolean; avgLatencyMs: number | null; jitterMs: number | null; packetLossPct: number; lastError: string | null };
-    if (node.id === 'auto-select') {
-      const candidates = VPN_NODES.filter((n) => n.id !== 'auto-select');
+    if (isAutoSelect) {
+      const candidates = VPN_NODES.filter((n) => n.id !== 'auto-select' && n.provisioned && n.ip);
       const probes = await Promise.all(
         candidates.map(async (c) => ({
           node: c,
-          metrics: await probeTcpMulti(c.ip, c.port, 2, 1800),
+          metrics: await probeTcpMulti(c.ip, c.port, 2, 1100),
         }))
       );
       const best = selectBestEndpoint(
@@ -929,7 +969,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       node = chosen.node;
       metrics = chosen.metrics;
     } else {
-      metrics = await probeTcpMulti(node.ip, node.port, 2, 2200);
+      metrics = await probeTcpMulti(node.ip, node.port, 2, 1400);
     }
 
     if (!metrics.reachable) {
@@ -981,6 +1021,8 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       status: 'connected',
       session: {
         ...safeSession,
+        logicalNodeId: isAutoSelect ? 'auto-select' : node.id,
+        autoSelectActive: isAutoSelect,
         nodeIp: `Masked (${node.country})`,
       },
     });

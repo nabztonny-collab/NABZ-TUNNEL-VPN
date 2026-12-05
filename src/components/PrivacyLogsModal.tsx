@@ -324,18 +324,13 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
             <>
               {/* Hero Header Row */}
               <div className="flex items-center gap-3.5 px-1">
-                {/* 3D Blue Shield with Padlock & Orbital Ring SVG */}
-                <svg viewBox="0 0 110 96" className="w-24 h-21 shrink-0 drop-shadow-md" aria-hidden="true">
+                {/* 3D Blue Shield with Padlock SVG */}
+                <svg viewBox="15 4 80 88" className="w-20 h-22 shrink-0 drop-shadow-md" aria-hidden="true">
                   <defs>
                     <linearGradient id="heroShieldGrad" x1="0" y1="0" x2="1" y2="1">
                       <stop offset="0%" stopColor="#38bdf8" />
                       <stop offset="45%" stopColor="#0276f2" />
                       <stop offset="100%" stopColor="#072f85" />
-                    </linearGradient>
-                    <linearGradient id="heroRingGrad" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stopColor="#0284c7" />
-                      <stop offset="50%" stopColor="#38bdf8" />
-                      <stop offset="100%" stopColor="#0284c7" />
                     </linearGradient>
                   </defs>
                   {/* Shield base */}
@@ -362,14 +357,6 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   <rect x="38" y="42" width="34" height="25" rx="5.5" fill="#ffffff" />
                   <circle cx="55" cy="52.5" r="3.4" fill="#073187" />
                   <path d="M53.3 54.5h3.4l0.9 6.5h-5.2l0.9-6.5z" fill="#073187" />
-                  {/* Orbital swoosh ring */}
-                  <path
-                    d="M12 52c8 16 40 21 71 10 15-5.2 21-13.5 17-20.5"
-                    fill="none"
-                    stroke="url(#heroRingGrad)"
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                  />
                 </svg>
 
                 <div className="min-w-0">
@@ -697,6 +684,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <ul className="space-y-1.5 text-slate-700">
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>Android VpnService creates an encrypted local TUN tunnel strictly on-device with user consent.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <span>Zero-Log Mode keeps connection telemetry strictly in volatile memory when enabled.</span>
                   </li>
                   <li className="flex items-start gap-2">
@@ -706,6 +697,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <span>IPv6 sinkhole routing prevents silent dual-stack DNS or address leaks.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>No cross-app tracking, no ad SDKs, and no personal data sale (Play Data Safety &amp; Apple PrivacyInfo ready).</span>
                   </li>
                 </ul>
               </div>

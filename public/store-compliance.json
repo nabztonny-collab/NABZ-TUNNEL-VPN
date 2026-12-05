@@ -1,0 +1,35 @@
+{
+  "appName": "NABZ TUNNEL VPN",
+  "developer": "Nabz Technologies",
+  "packageId": "com.nabz.tunnel",
+  "versionName": "10.0.21",
+  "versionCode": 190083,
+  "googlePlay": {
+    "targetSdk": 34,
+    "minSdk": 26,
+    "usesVpnService": true,
+    "vpnServiceProminentDisclosure": true,
+    "dataSafety": {
+      "collectsPersonalData": false,
+      "sharesDataWithThirdParties": false,
+      "dataEncryptedInTransit": true,
+      "zeroLogModeSupported": true
+    },
+    "storeFlavor": "playStore (omits REQUEST_INSTALL_PACKAGES; enables R8 minify + resource shrinking)",
+    "directApkFlavor": "directApk (includes signed in-app self-updater)"
+  },
+  "appleAppStore": {
+    "privacyManifestIncluded": true,
+    "privacyManifestPath": "/PrivacyInfo.xcprivacy",
+    "nsPrivacyTracking": false,
+    "declaredApiReasons": ["CA92.1", "35F9.1"],
+    "supportsMobileConfigDoH": true
+  },
+  "security": {
+    "tlsMinimum": "TLSv1.3 preferred (TLSv1.2 strict fallback)",
+    "cipherSuites": ["TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256"],
+    "ipv6LeakGuard": true,
+    "killSwitchSupported": true,
+    "cleartextTrafficPermitted": false
+  }
+}

@@ -1,6 +1,8 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   AdminAuthManager,
   SlidingWindowRateLimiter,
@@ -235,7 +237,18 @@ describe('Security, SSRF & Network Utilities', () => {
       assert.equal(hy2.server.youtubeAdFreeRegion, true);
     }
     const embeddedHysteria = SERVERS_DATA.filter((s) => s.category === 'hysteria-tunnel');
-    assert.ok(embeddedHysteria.length >= 6);
+    assert.ok(embeddedHysteria.length >= 12);
+
+    const xcprivacyPath = path.join(process.cwd(), 'public', 'PrivacyInfo.xcprivacy');
+    const storeCompliancePath = path.join(process.cwd(), 'public', 'store-compliance.json');
+    assert.equal(fs.existsSync(xcprivacyPath), true);
+    assert.equal(fs.existsSync(storeCompliancePath), true);
+    const xcprivacyXml = fs.readFileSync(xcprivacyPath, 'utf8');
+    assert.equal(xcprivacyXml.includes('NSPrivacyAccessedAPICategoryUserDefaults'), true);
+    assert.equal(xcprivacyXml.includes('NSPrivacyTracking'), true);
+    const complianceJson = JSON.parse(fs.readFileSync(storeCompliancePath, 'utf8'));
+    assert.equal(complianceJson.versionName, '10.0.21');
+    assert.equal(complianceJson.versionCode, 190083);
   });
 });
 
@@ -252,7 +265,7 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
   it('enforces setup claim, 401 on invalid login, key rotation invalidation, SSRF block, and 429 rate limiting', async () => {
     const app = await createNabzApp({
       skipVite: true,
-      apiRateLimitMax: 25,
+      apiRateLimitMax: 30,
       authRateLimitMax: 20,
     });
 
@@ -330,13 +343,13 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const gwData = await gwRes.json();
     assert.equal(gwData.gateways.length, 5);
 
-    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.20 / 190082 with CORS header and valid configBundle
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.21 / 190083 with CORS header and valid configBundle
     const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '10.0.20');
-    assert.equal(manifest.latestVersionCode, 190082);
+    assert.equal(manifest.latestVersion, '10.0.21');
+    assert.equal(manifest.latestVersionCode, 190083);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
     assert.equal(validateConfigBundle(manifest.configBundle).ok, true);
 
@@ -365,9 +378,35 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const ovpnJson = await ovpnRes.json();
     assert.ok(Array.isArray(ovpnJson.relays));
 
+    // 12b. Live auto-select endpoint benchmarks concrete servers & preserves auto-select session flag
+    const bestRes = await fetch(`${baseUrl}/api/nodes/best`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(bestRes.status, 200);
+    const bestJson = await bestRes.json();
+    assert.equal(bestJson.ok, true);
+    assert.equal(typeof bestJson.bestNodeId, 'string');
+    assert.ok(bestJson.bestNodeId && bestJson.bestNodeId !== 'auto-select');
+    assert.ok(bestJson.probedCount >= 15);
+    assert.equal('ip' in bestJson, false);
+
+    const autoConnRes = await fetch(`${baseUrl}/api/tunnel/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: 'auto-select' }),
+    });
+    assert.equal(autoConnRes.status, 200);
+    const autoConnJson = await autoConnRes.json();
+    assert.equal(autoConnJson.session.autoSelectActive, true);
+    assert.equal(autoConnJson.session.logicalNodeId, 'auto-select');
+    assert.equal(typeof autoConnJson.session.nodeId, 'string');
+    assert.notEqual(autoConnJson.session.nodeId, 'auto-select');
+
     // 13. Rate limiter blocks burst with 429 + Retry-After
     let hit429 = false;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 35; i++) {
       const r = await fetch(`${baseUrl}/api/nodes`);
       if (r.status === 429) {
         assert.ok(r.headers.get('retry-after'));

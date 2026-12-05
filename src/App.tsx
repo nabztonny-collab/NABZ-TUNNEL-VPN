@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { MapPin, Globe, Lock, Download, X } from 'lucide-react';
+import { MapPin, Globe, Lock, Download, X, ShieldCheck } from 'lucide-react';
 import type {
   AppTheme,
   ConfigBundlePayload,
@@ -39,10 +39,11 @@ import { WelcomePopupModal } from './components/WelcomePopupModal';
 
 import { DEFAULT_UPDATE_ORIGIN, getEffectiveUpdateOrigin, isNativeAndroidRuntime, joinUpdateUrl } from './utils/updateOrigin';
 
-const BUNDLED_CONFIG_VERSION = '10.0.20';
-const BUNDLED_VERSION_CODE = 190082;
+const BUNDLED_CONFIG_VERSION = '10.0.21';
+const BUNDLED_VERSION_CODE = 190083;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
+const VPN_DISCLOSURE_STORAGE_KEY = 'nabz_vpn_disclosure_v1';
 
 interface ActiveSessionData {
   sessionId: string;
@@ -194,11 +195,12 @@ export default function App() {
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [networkClass, setNetworkClass] = useState<ConnectivityClassification>('UNKNOWN');
   const [activeSession, setActiveSession] = useState<ActiveSessionData | null>(null);
+  const [resolvedAutoServer, setResolvedAutoServer] = useState<VPNServer | null>(null);
   const [realPingMs, setRealPingMs] = useState<number | null>(null);
   const [downSpeed, setDownSpeed] = useState<number>(0);
   const [upSpeed, setUpSpeed] = useState<number>(0);
 
-  // Modals
+  // Modals & Prominent Disclosure
   const [isServerModalOpen, setIsServerModalOpen] = useState(false);
   const [isPayloadModalOpen, setIsPayloadModalOpen] = useState(false);
   const [isSpeedTestOpen, setIsSpeedTestOpen] = useState(false);
@@ -207,6 +209,14 @@ export default function App() {
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [isAppleSetupOpen, setIsAppleSetupOpen] = useState(false);
   const [isWelcomeOpen, setIsWelcomeOpen] = useState<boolean>(true);
+  const [vpnDisclosureAccepted, setVpnDisclosureAccepted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(VPN_DISCLOSURE_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [isVpnDisclosureOpen, setIsVpnDisclosureOpen] = useState<boolean>(false);
   const [themeTransitionReady, setThemeTransitionReady] = useState<boolean>(false);
   const [serverLockNotice, setServerLockNotice] = useState<string | null>(null);
   const serverLockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -565,13 +575,55 @@ export default function App() {
     };
   }, [addLog, evaluateUpdateManifest]);
 
-  // Measure live RTT when server changes
+  // Measure live RTT when server changes (when auto-select is active, benchmark fastest server live)
   useEffect(() => {
+    let active = true;
     async function measureInitialPing() {
       try {
+        if (selectedServer.id === 'auto-select') {
+          if (typeof (window as any).AndroidVpn?.probeNodes === 'function') {
+            const concrete = serversListRef.current.filter(
+              (s) => s.id !== 'auto-select' && s.provisioned && s.supportedInNativeEngine && s.ip && s.tunnelMode !== 'openvpn'
+            );
+            if (concrete.length > 0) {
+              const prevCb = (window as any).onNodesProbed;
+              (window as any).onNodesProbed = (arr: any[]) => {
+                if (prevCb) prevCb(arr);
+                if (!active || !Array.isArray(arr)) return;
+                const ranked = arr
+                  .filter((r) => r && r.reachable && typeof r.ping === 'number' && r.ping > 0)
+                  .sort(
+                    (a, b) =>
+                      (a.ping + (a.packetLossPct || 0) * 25 + (a.jitterMs || 0) * 0.5) -
+                      (b.ping + (b.packetLossPct || 0) * 25 + (b.jitterMs || 0) * 0.5)
+                  );
+                if (ranked.length > 0) {
+                  const bestNode = concrete.find((s) => s.id === ranked[0].nodeId);
+                  if (bestNode) setResolvedAutoServer(bestNode);
+                  setRealPingMs(ranked[0].ping);
+                }
+              };
+              (window as any).AndroidVpn.probeNodes(
+                JSON.stringify(concrete.map((n) => ({ nodeId: n.id, ip: n.ip, port: n.port })))
+              );
+            }
+            return;
+          }
+          const bestRes = await fetch('/api/nodes/best', { method: 'POST' });
+          if (active && bestRes.ok) {
+            const bestData = await bestRes.json();
+            if (bestData?.ok && bestData.bestNodeId) {
+              const matched = serversListRef.current.find((s) => s.id === bestData.bestNodeId);
+              if (matched) setResolvedAutoServer(matched);
+              setRealPingMs(typeof bestData.ping === 'number' && bestData.ping > 0 ? bestData.ping : null);
+            }
+          }
+          return;
+        }
+
         if (typeof (window as any).AndroidVpn?.probeNode === 'function') {
           (window as any).onSingleNodeProbed = (nodeId: string, pingMs: number) => {
-            if (nodeId === selectedServer.id) {
+            if (active && nodeId === selectedServer.id) {
               setRealPingMs(pingMs > 0 ? pingMs : null);
             }
           };
@@ -590,13 +642,16 @@ export default function App() {
             ...(selectedServer.isCustomTunnel ? { customServer: selectedServer } : {}),
           }),
         });
-        if (res.ok) {
+        if (active && res.ok) {
           const data = await res.json();
           setRealPingMs(typeof data.ping === 'number' && data.ping > 0 ? data.ping : null);
         }
       } catch {}
     }
     measureInitialPing();
+    return () => {
+      active = false;
+    };
   }, [selectedServer]);
 
   // Web Runtime Tunnel Telemetry Polling
@@ -753,13 +808,33 @@ export default function App() {
         if (!raw) return;
         const st = JSON.parse(raw);
         const s = String(st.state || '').toUpperCase();
+        const savedSelectionId = (() => {
+          try {
+            return localStorage.getItem('nabz_selected_server_id') || '';
+          } catch {
+            return '';
+          }
+        })();
+        const isAutoSelected = Boolean(
+          st.autoSelectActive ||
+            st.logicalServerId === 'auto-select' ||
+            savedSelectionId === 'auto-select'
+        );
+
         if (st.serverId || st.serverIp) {
           const normalizedId = st.serverId ? String(st.serverId).replace(/^ultra-/, 'super-') : '';
-          const matched = SERVERS_DATA.find(
+          const matched = serversListRef.current.find(
             (srv) =>
-              (normalizedId && srv.id === normalizedId) || (st.serverIp && srv.ip === st.serverIp)
+              srv.id !== 'auto-select' &&
+              ((normalizedId && srv.id === normalizedId) || (st.serverIp && srv.ip === st.serverIp))
           );
-          if (matched) setSelectedServer(matched);
+          if (isAutoSelected) {
+            const autoNode = serversListRef.current.find((srv) => srv.id === 'auto-select') || SERVERS_DATA[0];
+            setSelectedServer(autoNode);
+            if (matched) setResolvedAutoServer(matched);
+          } else if (matched) {
+            setSelectedServer(matched);
+          }
         }
         if (typeof st.pingMs === 'number' && st.pingMs > 0) setRealPingMs(st.pingMs);
         if (typeof st.networkClass === 'string' && st.networkClass) {
@@ -873,6 +948,86 @@ export default function App() {
     };
   }, [addLog]);
 
+  const resolveBestAutoServer = useCallback(async (): Promise<{ server: VPNServer; pingMs: number | null }> => {
+    const concreteCandidates = serversListRef.current.filter(
+      (s) =>
+        s.id !== 'auto-select' &&
+        s.provisioned &&
+        s.supportedInNativeEngine &&
+        Boolean(s.ip) &&
+        s.tunnelMode !== 'openvpn'
+    );
+    const fallbackNode = concreteCandidates[0] || selectedServer;
+    const bridge = (window as any).AndroidVpn;
+
+    if (typeof bridge?.probeNodes === 'function' && concreteCandidates.length > 0) {
+      const results = await new Promise<any[]>((resolve) => {
+        const prev = (window as any).onNodesProbed;
+        const timer = setTimeout(() => {
+          if ((window as any).onNodesProbed === handler) {
+            (window as any).onNodesProbed = prev;
+          }
+          resolve([]);
+        }, 1900);
+        const handler = (arr: any[]) => {
+          clearTimeout(timer);
+          if ((window as any).onNodesProbed === handler) {
+            (window as any).onNodesProbed = prev;
+          }
+          resolve(Array.isArray(arr) ? arr : []);
+        };
+        (window as any).onNodesProbed = handler;
+        try {
+          bridge.probeNodes(
+            JSON.stringify(
+              concreteCandidates.map((n) => ({ nodeId: n.id, ip: n.ip, port: n.port }))
+            )
+          );
+        } catch {
+          clearTimeout(timer);
+          resolve([]);
+        }
+      });
+
+      const bestMetric = results
+        .filter((r) => r && r.reachable && typeof r.ping === 'number' && r.ping > 0)
+        .sort(
+          (a, b) =>
+            (a.ping + (a.packetLossPct || 0) * 25 + (a.jitterMs || 0) * 0.5) -
+            (b.ping + (b.packetLossPct || 0) * 25 + (b.jitterMs || 0) * 0.5)
+        )[0];
+
+      if (bestMetric) {
+        const matched = concreteCandidates.find((s) => s.id === bestMetric.nodeId);
+        if (matched) {
+          return { server: matched, pingMs: Number(bestMetric.ping) || null };
+        }
+      }
+      return { server: fallbackNode, pingMs: null };
+    }
+
+    try {
+      const bestRes = await fetch('/api/nodes/best', {
+        method: 'POST',
+        signal: AbortSignal.timeout(2200),
+      });
+      if (bestRes.ok) {
+        const bestData = await bestRes.json();
+        if (bestData?.ok && bestData.bestNodeId) {
+          const matched = concreteCandidates.find((s) => s.id === bestData.bestNodeId);
+          if (matched) {
+            return {
+              server: matched,
+              pingMs: typeof bestData.ping === 'number' && bestData.ping > 0 ? bestData.ping : null,
+            };
+          }
+        }
+      }
+    } catch {}
+
+    return { server: fallbackNode, pingMs: null };
+  }, [selectedServer]);
+
   const performConnect = useCallback(async () => {
     if (!selectedPayload.supportedInNativeEngine) {
       wasConnectedInSessionRef.current = false;
@@ -891,19 +1046,42 @@ export default function App() {
       return;
     }
 
+    // Immediate visual feedback so tapping Connect never lags
     setConnectionState(wasConnectedInSessionRef.current ? 'reconnecting' : 'connecting');
 
-    const effectiveTunnelMode = selectedServer.tunnelMode || 'dns-shield';
-    if (effectiveTunnelMode === 'openvpn' && selectedServer.ovpnBase64) {
+    const isAutoMode = selectedServer.id === 'auto-select';
+    let targetServer = selectedServer;
+    if (isAutoMode) {
+      addLog('Benchmarking all servers to pick fastest route...', 'info');
+      const bestPick = await resolveBestAutoServer();
+      if (userInitiatedStopRef.current) {
+        setConnectionState('disconnected');
+        return;
+      }
+      targetServer = bestPick.server;
+      setResolvedAutoServer(targetServer);
+      if (bestPick.pingMs && bestPick.pingMs > 0) {
+        setRealPingMs(bestPick.pingMs);
+      }
+      addLog(
+        `Auto-selected fastest server: ${targetServer.name}${bestPick.pingMs ? ` (${bestPick.pingMs}ms)` : ''}`,
+        'success'
+      );
+    } else {
+      setResolvedAutoServer(null);
+    }
+
+    const effectiveTunnelMode = targetServer.tunnelMode || 'dns-shield';
+    if (effectiveTunnelMode === 'openvpn' && targetServer.ovpnBase64) {
       const bridge = (window as any).AndroidVpn;
       if (typeof bridge?.openOvpnProfile === 'function') {
         try {
-          const resRaw = bridge.openOvpnProfile(selectedServer.ovpnBase64, selectedServer.name);
+          const resRaw = bridge.openOvpnProfile(targetServer.ovpnBase64, targetServer.name);
           const res = JSON.parse(resRaw || '{}');
           if (res.launched) {
             wasConnectedInSessionRef.current = false;
             setConnectionState('disconnected');
-            addLog(`Launched ${selectedServer.name} in your OpenVPN client.`, 'success');
+            addLog(`Launched ${targetServer.name} in your OpenVPN client.`, 'success');
             return;
           }
           if (res.noClientInstalled) {
@@ -915,19 +1093,19 @@ export default function App() {
         } catch {}
       }
       try {
-        const decoded = decodeURIComponent(escape(atob(selectedServer.ovpnBase64)));
+        const decoded = decodeURIComponent(escape(atob(targetServer.ovpnBase64)));
         const blob = new Blob([decoded], { type: 'application/x-openvpn-profile' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `nabz-${selectedServer.countryCode.toLowerCase()}.ovpn`;
+        a.download = `nabz-${targetServer.countryCode.toLowerCase()}.ovpn`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
         wasConnectedInSessionRef.current = false;
         setConnectionState('disconnected');
-        addLog(`Downloaded OpenVPN profile for ${selectedServer.name}.`, 'success');
+        addLog(`Downloaded OpenVPN profile for ${targetServer.name}.`, 'success');
       } catch {
         wasConnectedInSessionRef.current = false;
         setConnectionState('disconnected');
@@ -939,32 +1117,34 @@ export default function App() {
     const effectiveIp =
       selectedPayload.id === 'custom-dns-profile' && selectedPayload.dnsIp
         ? selectedPayload.dnsIp
-        : selectedServer.ip;
+        : targetServer.ip;
     const effectiveDns =
       selectedPayload.id === 'custom-dns-profile' && selectedPayload.dnsIp
         ? selectedPayload.dnsIp
-        : selectedServer.dns || '1.1.1.2';
+        : targetServer.dns || '1.1.1.2';
     const effectiveHost =
       selectedPayload.id === 'custom-dns-profile' && selectedPayload.sniBugHost
         ? selectedPayload.sniBugHost
-        : selectedServer.host;
+        : targetServer.host;
     const effectiveDohPath =
       selectedPayload.id === 'custom-dns-profile'
         ? selectedPayload.dohPath || '/dns-query'
-        : selectedServer.dohPath || '/dns-query';
+        : targetServer.dohPath || '/dns-query';
     const effectiveProtocol =
       effectiveTunnelMode !== 'dns-shield'
-        ? selectedServer.protocols[0] || 'V2Ray VLESS-WS-TLS'
-        : selectedPayload.protocol || selectedServer.protocols[0] || 'Encrypted DNS Shield (DoH/DoT)';
+        ? targetServer.protocols[0] || 'NABZ Turbo Tunnel'
+        : selectedPayload.protocol || targetServer.protocols[0] || 'Encrypted DNS Shield (DoH/DoT)';
     const effectiveAdBlock = Boolean(
-      selectedPayload.adBlockEnabled || selectedServer.adBlockEnabled
+      selectedPayload.adBlockEnabled || targetServer.adBlockEnabled
     );
     const effectiveBlockQuic = Boolean(
       effectiveAdBlock || effectiveTunnelMode !== 'dns-shield'
     );
 
     if (typeof (window as any).AndroidVpn !== 'undefined') {
-      addLog(`Connecting to ${selectedServer.name}...`, 'info');
+      if (!isAutoMode) {
+        addLog(`Connecting to ${targetServer.name}...`, 'info');
+      }
       try {
         if (connectWatchdogRef.current) clearTimeout(connectWatchdogRef.current);
         connectWatchdogRef.current = setTimeout(() => {
@@ -984,25 +1164,27 @@ export default function App() {
 
         (window as any).AndroidVpn.connect(
           JSON.stringify({
-            serverId: selectedServer.id,
-            serverName: selectedServer.name,
+            serverId: targetServer.id,
+            logicalServerId: isAutoMode ? 'auto-select' : targetServer.id,
+            autoSelectActive: isAutoMode,
+            serverName: isAutoMode ? `Auto • ${targetServer.name}` : targetServer.name,
             serverIp: effectiveIp,
-            serverPort: selectedServer.port,
+            serverPort: targetServer.port,
             serverHost: effectiveHost,
             dohPath: effectiveDohPath,
             tunnelMode: effectiveTunnelMode,
-            tunnelPath: selectedServer.tunnelPath || '/',
-            authUser: selectedServer.authUser || '',
-            authSecret: selectedServer.authSecret || '',
+            tunnelPath: targetServer.tunnelPath || '/',
+            authUser: targetServer.authUser || '',
+            authSecret: targetServer.authSecret || '',
             adBlockEnabled: effectiveAdBlock,
             blockQuic: effectiveBlockQuic,
             protocol: effectiveProtocol,
             dns: effectiveDns,
-            secondaryDns: selectedServer.secondaryDns || '1.0.0.2',
+            secondaryDns: targetServer.secondaryDns || '1.0.0.2',
             strictEncryptedDns: selectedPayload.strictEncryptedDns ?? true,
             killSwitchEnabled,
             autoReconnect,
-            isFullVpnGateway: Boolean(selectedServer.isFullVpnGateway),
+            isFullVpnGateway: Boolean(targetServer.isFullVpnGateway),
           })
         );
         return;
@@ -1015,22 +1197,25 @@ export default function App() {
     }
 
     // Web Runtime Handshake with bounded automatic retry
-    addLog(`Verifying upstream endpoint ${selectedServer.name}...`, 'info');
+    if (!isAutoMode) {
+      addLog(`Verifying upstream endpoint ${targetServer.name}...`, 'info');
+    }
     try {
       const connRes = await fetch('/api/tunnel/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nodeId: selectedServer.id,
+          nodeId: targetServer.id,
+          logicalNodeId: isAutoMode ? 'auto-select' : targetServer.id,
           payloadId: selectedPayload.id,
           username,
-          ...(selectedServer.isCustomTunnel ? { customServer: selectedServer } : {}),
+          ...(targetServer.isCustomTunnel ? { customServer: targetServer } : {}),
         }),
       });
       const data = await connRes.json();
       if (!connRes.ok || data.status === 'error' || !data.session) {
         if (data.classification) setNetworkClass(data.classification as ConnectivityClassification);
-        throw new Error(data.error || `Endpoint ${selectedServer.name} unreachable`);
+        throw new Error(data.error || `Endpoint ${targetServer.name} unreachable`);
       }
       reconnectAttemptRef.current = 0;
       wasConnectedInSessionRef.current = true;
@@ -1042,7 +1227,7 @@ export default function App() {
       setConnectionState('connected');
       soundManager.playConnect();
       addLog(
-        `Connected to ${data.session.nodeName || selectedServer.name} (${data.session.latencyMs ?? '--'}ms)`,
+        `Connected to ${data.session.nodeName || targetServer.name} (${data.session.latencyMs ?? '--'}ms)`,
         'success'
       );
     } catch (err: any) {
@@ -1089,6 +1274,7 @@ export default function App() {
   }, [
     selectedPayload,
     selectedServer,
+    resolveBestAutoServer,
     killSwitchEnabled,
     autoReconnect,
     username,
@@ -1142,6 +1328,11 @@ export default function App() {
       return;
     }
 
+    if (!vpnDisclosureAccepted) {
+      setIsVpnDisclosureOpen(true);
+      return;
+    }
+
     userInitiatedStopRef.current = false;
     wasConnectedInSessionRef.current = false;
     reconnectAttemptRef.current = 0;
@@ -1150,7 +1341,7 @@ export default function App() {
       reconnectTimerRef.current = null;
     }
     await performConnect();
-  }, [connectionState, activeSession, performConnect, addLog]);
+  }, [connectionState, activeSession, vpnDisclosureAccepted, performConnect, addLog]);
 
   useEffect(() => {
     if (autoConnectRanRef.current) return;
@@ -1184,6 +1375,9 @@ export default function App() {
       triggerServerLockNotice();
       addLog('Server switching is locked while VPN is connected.', 'warn');
       return;
+    }
+    if (srv.id !== 'auto-select') {
+      setResolvedAutoServer(null);
     }
     setSelectedServer(srv);
     try {
@@ -1316,8 +1510,16 @@ export default function App() {
                 </div>
                 <OperatorIcon
                   kind={selectedServer.iconKind === 'nabz' ? 'nabz' : 'flag'}
-                  flag={selectedServer.flag}
-                  countryCode={selectedServer.countryCode}
+                  flag={
+                    selectedServer.id === 'auto-select' && resolvedAutoServer
+                      ? resolvedAutoServer.flag
+                      : selectedServer.flag
+                  }
+                  countryCode={
+                    selectedServer.id === 'auto-select' && resolvedAutoServer
+                      ? resolvedAutoServer.countryCode
+                      : selectedServer.countryCode
+                  }
                   sizeClass="w-7 h-7 sm:w-8 sm:h-8"
                 />
                 <div className="min-w-0 flex-1">
@@ -1325,7 +1527,9 @@ export default function App() {
                     {selectedServer.name}
                   </span>
                   <span className="text-[clamp(10px,1.4dvh,11px)] font-bold text-[#c81e1e] truncate block leading-tight">
-                    {selectedServer.subtitle || 'Fast Server'}
+                    {selectedServer.id === 'auto-select' && resolvedAutoServer
+                      ? `Active: ${resolvedAutoServer.name}${realPingMs ? ` (${realPingMs}ms)` : ''}`
+                      : selectedServer.subtitle || 'Fast Server'}
                   </span>
                 </div>
               </div>
@@ -1494,10 +1698,27 @@ export default function App() {
       <RealSpeedTestModal
         isOpen={isSpeedTestOpen}
         onClose={() => setIsSpeedTestOpen(false)}
-        activeNodeName={activeSession?.nodeName || selectedServer.name}
-        nodeId={selectedServer.id}
-        serverIp={selectedServer.ip}
-        serverPort={selectedServer.port}
+        activeNodeName={
+          activeSession?.nodeName ||
+          (selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer.name
+            : selectedServer.name)
+        }
+        nodeId={
+          selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer.id
+            : selectedServer.id
+        }
+        serverIp={
+          selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer.ip
+            : selectedServer.ip
+        }
+        serverPort={
+          selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer.port
+            : selectedServer.port
+        }
         sessionId={activeSession?.sessionId || null}
         vpnConnected={connectionState === 'connected'}
         vpnProtocol="NABZ Secure Tunnel"
@@ -1516,8 +1737,18 @@ export default function App() {
         logs={logs}
         onClearLogs={() => setLogs([])}
         isConnected={connectionState === 'connected'}
-        selectedServer={selectedServer}
-        activeIp={activeSession?.nodeIp || activeSession?.virtualIp || selectedServer.ip}
+        selectedServer={
+          selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer
+            : selectedServer
+        }
+        activeIp={
+          activeSession?.nodeIp ||
+          activeSession?.virtualIp ||
+          (selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer.ip
+            : selectedServer.ip)
+        }
         sessionId={activeSession?.sessionId || null}
         autoConnectOnLaunch={autoConnectOnLaunch}
         autoReconnect={autoReconnect}
@@ -1574,6 +1805,53 @@ export default function App() {
         version={configVersion}
         onClose={() => setIsWelcomeOpen(false)}
       />
+
+      {isVpnDisclosureOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl bg-white text-slate-900 shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-gradient-to-r from-[#042474] to-[#0a3ea6] px-4 py-3.5 text-white flex items-center gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0" />
+              <h3 className="text-sm font-extrabold tracking-wide uppercase">
+                Encrypted Tunnel Disclosure
+              </h3>
+            </div>
+            <div className="p-4 space-y-3 text-xs text-slate-700 leading-relaxed">
+              <p>
+                <strong>NABZ TUNNEL VPN</strong> uses the Android <strong>VpnService</strong> API to create a secure encrypted device-level tunnel that protects DNS queries and shields your traffic.
+              </p>
+              <p className="text-slate-600">
+                No browsing history or personal activity is collected, sold, or shared. You may revoke tunnel access at any time by tapping Disconnect.
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsVpnDisclosureOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      localStorage.setItem(VPN_DISCLOSURE_STORAGE_KEY, 'true');
+                    } catch {}
+                    setVpnDisclosureAccepted(true);
+                    setIsVpnDisclosureOpen(false);
+                    userInitiatedStopRef.current = false;
+                    wasConnectedInSessionRef.current = false;
+                    reconnectAttemptRef.current = 0;
+                    performConnectRef.current();
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-[#006be6] to-[#0440a8] text-white font-extrabold shadow-md cursor-pointer"
+                >
+                  Agree &amp; Connect
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

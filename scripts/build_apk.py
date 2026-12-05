@@ -116,8 +116,8 @@ def compile_real_apk(source_zip_path: str):
         "--java", str(gen_java),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
-        "--version-code", "190082",
-        "--version-name", "10.0.20",
+        "--version-code", "190083",
+        "--version-name", "10.0.21",
         str(res_zip),
     ])
 
@@ -303,14 +303,19 @@ android.useAndroidX=true
 android.nonTransitiveRClass=true
 kotlin.code.style=official
 ''')
-        z.writestr('app/proguard-rules.pro', '''# Keep JavascriptInterface bridge methods
+        z.writestr('app/proguard-rules.pro', '''# Keep JavascriptInterface bridge methods & callbacks
 -keepclassmembers class com.nabz.tunnel.MainActivity$AndroidVpnBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keepclassmembers class com.nabz.tunnel.MainActivity {
+    public *;
+}
+-keepattributes *Annotation*,JavascriptInterface
+-dontwarn android.webkit.**
 ''')
 
-        # 4. .github/workflows/build-apk.yml (One-click cloud APK build via GitHub Actions)
-        z.writestr('.github/workflows/build-apk.yml', '''name: Build NABZ TUNNEL VPN APK
+        # 4. .github/workflows/build-apk.yml (One-click cloud APK & Play Store AAB build via GitHub Actions)
+        z.writestr('.github/workflows/build-apk.yml', '''name: Build NABZ TUNNEL VPN APK & AAB
 on:
   workflow_dispatch:
   push:
@@ -327,13 +332,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.5'
-      - name: Build Debug & Release APK
-        run: gradle assembleDebug assembleRelease
-      - name: Upload Compiled APK
+      - name: Build Direct APK & Play Store Release Bundle
+        run: gradle assembleDirectApkRelease assemblePlayStoreRelease bundlePlayStoreRelease
+      - name: Upload Compiled Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nabz-tunnel-vpn-apk
-          path: app/build/outputs/apk/**/*.apk
+          name: nabz-tunnel-vpn-releases
+          path: |
+            app/build/outputs/apk/**/*.apk
+            app/build/outputs/bundle/**/*.aab
 ''')
 
         # 5. app/build.gradle.kts
@@ -350,8 +357,18 @@ android {
         applicationId = "com.nabz.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 190082
-        versionName = "10.0.20"
+        versionCode = 190083
+        versionName = "10.0.21"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("directApk") {
+            dimension = "distribution"
+        }
+        create("playStore") {
+            dimension = "distribution"
+        }
     }
 
     compileOptions {
@@ -365,7 +382,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -568,6 +586,16 @@ dependencies {
 </manifest>
 ''')
 
+        # Play Store flavor manifest overlay: strips REQUEST_INSTALL_PACKAGES per Google Play policy
+        z.writestr('app/src/playStore/AndroidManifest.xml', '''<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove" />
+</manifest>
+''')
+
         # 5. app/src/main/java/com/nabz/tunnel/MainActivity.kt
         z.writestr('app/src/main/java/com/nabz/tunnel/MainActivity.kt', '''package com.nabz.tunnel
 
@@ -658,7 +686,7 @@ class MainActivity : Activity() {
     private val speedTestCancelFlag = AtomicBoolean(false)
     private var pendingConfigJson: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val probeExecutor = Executors.newFixedThreadPool(8)
+    private val probeExecutor = Executors.newFixedThreadPool(24)
 
     private fun isValidPublicIpv4(ip: String): Boolean {
         val parts = ip.trim().split(".")
@@ -827,11 +855,11 @@ class MainActivity : Activity() {
             }
             overlay.animate()
                 .alpha(0f)
-                .setDuration(180L)
+                .setDuration(90L)
                 .withEndAction { removeSplashOverlayNow(overlay) }
                 .start()
             // Hard fallback in case animator is interrupted on OEM ROMs
-            mainHandler.postDelayed({ removeSplashOverlayNow(overlay) }, 260L)
+            mainHandler.postDelayed({ removeSplashOverlayNow(overlay) }, 140L)
         }
     }
 
@@ -891,12 +919,15 @@ class MainActivity : Activity() {
         webView.setBackgroundColor(themeColor)
         webView.isFocusable = true
         webView.isFocusableInTouchMode = true
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.isLongClickable = false
         webView.setOnLongClickListener { true }
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            @Suppress("DEPRECATION")
+            setRenderPriority(WebSettings.RenderPriority.HIGH)
             allowFileAccess = false
             allowContentAccess = false
             @Suppress("DEPRECATION")
@@ -973,7 +1004,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 syncLiveStateToWebView()
-                mainHandler.postDelayed({ dismissSplash() }, 650L)
+                mainHandler.postDelayed({ dismissSplash() }, 80L)
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -1116,6 +1147,8 @@ class MainActivity : Activity() {
                 put("networkClass", NabzVpnService.liveNetworkClass)
                 put("mtu", NabzVpnService.liveMtu)
                 put("serverId", NabzVpnService.liveServerId)
+                put("logicalServerId", NabzVpnService.liveLogicalServerId)
+                put("autoSelectActive", NabzVpnService.liveAutoSelectActive)
                 put("serverName", NabzVpnService.liveServerName)
                 put("serverIp", "")
                 put("serverPort", 0)
@@ -1251,7 +1284,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = true
                         connectTimeout = 7000
                         readTimeout = 10000
-                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.20")
+                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.21")
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -1366,9 +1399,10 @@ class MainActivity : Activity() {
             probeExecutor.execute {
                 try {
                     val inputArray = JSONArray(nodesJson)
-                    val count = minOf(inputArray.length(), 25)
+                    val count = minOf(inputArray.length(), 40)
                     val results = arrayOfNulls<JSONObject>(count)
                     val latch = CountDownLatch(count)
+                    val samplesPerNode = if (count > 12) 1 else 2
 
                     for (i in 0 until count) {
                         val item = inputArray.getJSONObject(i)
@@ -1377,15 +1411,15 @@ class MainActivity : Activity() {
                         val port = item.optInt("port", 443)
                         val targetPort = if (port in 1..65535) port else 443
                         probeExecutor.execute {
-                            val rtts = ArrayList<Int>(2)
+                            val rtts = ArrayList<Int>(samplesPerNode)
                             var losses = 0
                             if (ip.isNotEmpty() && isValidPublicHostOrIp(ip)) {
-                                for (attempt in 0 until 2) {
+                                for (attempt in 0 until samplesPerNode) {
                                     val sock = Socket()
                                     try {
                                         val addr = resolvePublicAddress(ip)
                                         val t0 = System.currentTimeMillis()
-                                        sock.connect(InetSocketAddress(addr, targetPort), 1800)
+                                        sock.connect(InetSocketAddress(addr, targetPort), 950)
                                         rtts.add(maxOf(1, (System.currentTimeMillis() - t0).toInt()))
                                     } catch (_: Exception) {
                                         losses++
@@ -1394,12 +1428,12 @@ class MainActivity : Activity() {
                                     }
                                 }
                             } else {
-                                losses = 2
+                                losses = samplesPerNode
                             }
                             val reachable = rtts.isNotEmpty()
                             val avgPing = if (reachable) maxOf(1, rtts.sum() / rtts.size) else -1
                             val jitter = if (rtts.size >= 2) kotlin.math.abs(rtts[1] - rtts[0]) else 0
-                            val lossPct = (losses * 100) / 2
+                            val lossPct = (losses * 100) / samplesPerNode
                             val resObj = JSONObject().apply {
                                 put("nodeId", nodeId)
                                 put("reachable", reachable)
@@ -1412,7 +1446,7 @@ class MainActivity : Activity() {
                         }
                     }
 
-                    latch.await(3500, TimeUnit.MILLISECONDS)
+                    latch.await(1600, TimeUnit.MILLISECONDS)
                     val outArray = JSONArray()
                     for (r in results) {
                         if (r != null) outArray.put(r)
@@ -1477,7 +1511,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = false
                         connectTimeout = 6000
                         readTimeout = 8000
-                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.20")
+                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.21")
                         setRequestProperty("Accept", "application/json, text/plain, text/html;q=0.8")
                     }
                     val statusCode = conn.responseCode
@@ -1658,7 +1692,7 @@ class MainActivity : Activity() {
                         setRequestProperty("Accept", "application/json, text/plain")
                         setRequestProperty("Cache-Control", "no-store")
                         setRequestProperty("Connection", "close")
-                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.20")
+                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.21")
                     }
                     val code = conn.responseCode
                     if (code in 300..399) {
@@ -1802,9 +1836,9 @@ class MainActivity : Activity() {
                 }
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
-                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.20") < 0)) {
+                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.21") < 0)) {
                     prefs.edit().remove("active_config_json").remove("active_config_version").apply()
-                    storedVer = "10.0.20"
+                    storedVer = "10.0.21"
                 }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
@@ -1812,7 +1846,7 @@ class MainActivity : Activity() {
                     true
                 }
                 JSONObject().apply {
-                    put("versionName", info.versionName ?: "10.0.20")
+                    put("versionName", info.versionName ?: "10.0.21")
                     put("versionCode", vCode)
                     put("packageName", packageName)
                     put("minSdk", 26)
@@ -1825,8 +1859,8 @@ class MainActivity : Activity() {
                 }.toString()
             } catch (_: Exception) {
                 JSONObject().apply {
-                    put("versionName", "10.0.20")
-                    put("versionCode", 190082L)
+                    put("versionName", "10.0.21")
+                    put("versionCode", 190083L)
                     put("packageName", packageName)
                 }.toString()
             }
@@ -1836,7 +1870,7 @@ class MainActivity : Activity() {
         fun getStoredConfig(): String {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
             val storedVer = prefs.getString("active_config_version", "") ?: ""
-            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.20") < 0)) {
+            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.21") < 0)) {
                 prefs.edit().remove("active_config_json").remove("active_config_version").apply()
                 return ""
             }
@@ -1861,8 +1895,8 @@ class MainActivity : Activity() {
                 val latestCode = manifest.optLong("latestVersionCode", 0L)
                 val configVer = manifest.optString("configVersion", "").trim()
                 val rawStored = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString("active_config_version", "10.0.20") ?: "10.0.20"
-                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.20") < 0) "10.0.20" else rawStored
+                    .getString("active_config_version", "10.0.21") ?: "10.0.21"
+                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.21") < 0) "10.0.21" else rawStored
                 val hasApkUpdate = latestCode > installedCode
                 val hasCfgUpdate = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
                 if (!hasApkUpdate && !hasCfgUpdate) return
@@ -1959,7 +1993,7 @@ class MainActivity : Activity() {
                     }
                     reply.put("ok", true)
                     reply.put("source", "remote")
-                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.20")
+                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.21")
                     reply.put("installedVersionCode", installedCode)
                     reply.put("ownSigningCertSha256", getOwnSigningCertSha256())
                     reply.put("manifest", manifest)
@@ -1993,7 +2027,7 @@ class MainActivity : Activity() {
                         editor.putString("backup_config_json", previousConfig)
                     }
                     editor.putString("active_config_json", bundle.toString())
-                    editor.putString("active_config_version", bundle.optString("version", "10.0.20"))
+                    editor.putString("active_config_version", bundle.optString("version", "10.0.21"))
                     editor.putString("last_config_updated_at", updatedAt)
                     editor.apply()
 
@@ -2056,7 +2090,7 @@ class MainActivity : Activity() {
                                 connectTimeout = 15000
                                 readTimeout = 30000
                                 setRequestProperty("Connection", "close")
-                                setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.20")
+                                setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.21")
                             }
                             val code = candidateConn.responseCode
                             if (code in 300..399) {
@@ -2839,7 +2873,7 @@ class MainActivity : Activity() {
         webView.loadUrl("https://$VIRTUAL_HOST/index.html")
 
         // Safety watchdog so splash never stays stuck
-        mainHandler.postDelayed({ dismissSplash() }, 2200L)
+        mainHandler.postDelayed({ dismissSplash() }, 1100L)
 
         // Request POST_NOTIFICATIONS cleanly once on Android 13+ so ongoing VPN notification is visible
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2996,8 +3030,8 @@ class NabzVpnService : VpnService() {
         const val DEFAULT_CELLULAR_MTU = 1380
         const val DEFAULT_WIFI_MTU = 1420
         const val VIRTUAL_IP = "10.88.66.2"
-        const val MAX_TCP_SESSIONS = 512
-        const val MAX_UDP_SESSIONS = 512
+        const val MAX_TCP_SESSIONS = 1024
+        const val MAX_UDP_SESSIONS = 1024
         const val MAX_CONNECT_ATTEMPTS = 6
         const val MAX_RECONNECT_WINDOW_MS = 45_000L
 
@@ -3007,6 +3041,8 @@ class NabzVpnService : VpnService() {
         @Volatile var liveMtu: Int = DEFAULT_CELLULAR_MTU
         @Volatile var liveConnectedSinceMs: Long = 0L
         @Volatile var liveServerId: String = "auto-select"
+        @Volatile var liveLogicalServerId: String = "auto-select"
+        @Volatile var liveAutoSelectActive: Boolean = true
         @Volatile var liveServerName: String = "Auto Fast Route"
         @Volatile var liveServerIp: String = "1.1.1.2"
         @Volatile var liveServerHost: String = "security.cloudflare-dns.com"
@@ -3107,8 +3143,8 @@ class NabzVpnService : VpnService() {
                 val targetPort = if (port in 1..65535) port else 443
                 val addr = resolveSafePublicEndpoint(ip)
                 val sniHost = host.trim().ifEmpty { ip.trim() }
-                sock.connect(InetSocketAddress(addr, targetPort), 3500)
-                sock.soTimeout = 3500
+                sock.connect(InetSocketAddress(addr, targetPort), 2200)
+                sock.soTimeout = 2500
                 val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
                 ssl = factory.createSocket(sock, sniHost, targetPort, true) as SSLSocket
                 configureStrongTlsSocket(ssl)
@@ -3220,6 +3256,8 @@ class NabzVpnService : VpnService() {
 
     // Real configuration values
     private var serverId: String = "auto-select"
+    private var logicalServerId: String = "auto-select"
+    private var autoSelectActive: Boolean = true
     private var serverName: String = "Auto Fast Route"
     private var serverIp: String = "1.1.1.2"
     private var serverPort: Int = 443
@@ -3249,7 +3287,7 @@ class NabzVpnService : VpnService() {
     private val ipPacketId = AtomicInteger(100)
     private val tunWriteLock = Any()
 
-    // Active NAT socket tables + bounded executors + short-lived DNS cache
+    // Active NAT socket tables + high-capacity executors + DoH/DoT DNS cache
     private val tcpSessions = ConcurrentHashMap<String, TcpSession>()
     private val tcpDnsSessions = ConcurrentHashMap<String, TcpDnsSession>()
     private val connectingTcpKeys = ConcurrentHashMap.newKeySet<String>()
@@ -3257,16 +3295,16 @@ class NabzVpnService : VpnService() {
     private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
     private val ipToDomainMap = ConcurrentHashMap<String, String>()
     // Dedicated pool for fast DoH/DoT DNS queries so open TCP/UDP streams never starve DNS lookups
-    private val dnsExecutor = Executors.newFixedThreadPool(24)
-    // High-throughput relay pool supporting parallel downloads, video, and P2P streams
+    private val dnsExecutor = Executors.newFixedThreadPool(32)
+    // High-throughput relay pool supporting parallel downloads, 4K video, and P2P streams
     private val relayExecutor = ThreadPoolExecutor(
-        48,
-        MAX_TCP_SESSIONS + MAX_UDP_SESSIONS + 64,
+        64,
+        MAX_TCP_SESSIONS + MAX_UDP_SESSIONS + 128,
         30L,
         TimeUnit.SECONDS,
-        LinkedBlockingQueue<Runnable>(512)
+        LinkedBlockingQueue<Runnable>(1024)
     ).apply { allowCoreThreadTimeOut(true) }
-    private val tcpWriteExecutor = Executors.newFixedThreadPool(24)
+    private val tcpWriteExecutor = Executors.newFixedThreadPool(32)
     private val serviceExecutor = Executors.newSingleThreadExecutor()
 
     private var connectivityManager: ConnectivityManager? = null
@@ -3581,7 +3619,9 @@ class NabzVpnService : VpnService() {
         try {
             val json = JSONObject(configStr)
             if (json.has("serverId")) serverId = json.optString("serverId", "auto-select")
-            if (json.has("serverName")) serverName = json.optString("serverName", "Auto Select")
+            logicalServerId = json.optString("logicalServerId", serverId)
+            autoSelectActive = json.optBoolean("autoSelectActive", logicalServerId == "auto-select")
+            if (json.has("serverName")) serverName = json.optString("serverName", "Auto Fast Route")
             if (json.has("serverIp")) serverIp = json.optString("serverIp", "1.1.1.2").trim()
             val portVal = json.optInt("serverPort", 443)
             serverPort = if (portVal in 1..65535) portVal else 443
@@ -3609,6 +3649,8 @@ class NabzVpnService : VpnService() {
                 secondaryDnsServer = "1.0.0.2"
             }
             liveServerId = serverId
+            liveLogicalServerId = logicalServerId
+            liveAutoSelectActive = autoSelectActive
             liveServerName = serverName
             liveServerIp = serverIp
             liveServerHost = payloadHost
@@ -4480,17 +4522,21 @@ class NabzVpnService : VpnService() {
         }
 
         var answer: ByteArray? = when (dnsServer) {
-            "1.1.1.2" -> resolveViaDoh("1.1.1.2", "security.cloudflare-dns.com", "/dns-query", dnsQuery)
+            "1.1.1.2", "1.0.0.2" -> resolveViaDoh(dnsServer, "security.cloudflare-dns.com", "/dns-query", dnsQuery)
                 ?: resolveViaDot("9.9.9.9", "dns.quad9.net", dnsQuery)
-            "1.1.1.3" -> resolveViaDoh("1.1.1.3", "family.cloudflare-dns.com", "/dns-query", dnsQuery)
+            "1.1.1.3", "1.0.0.3" -> resolveViaDoh(dnsServer, "family.cloudflare-dns.com", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
-            "1.1.1.1" -> resolveViaDoh("1.1.1.1", "cloudflare-dns.com", "/dns-query", dnsQuery)
+            "1.1.1.1", "1.0.0.1" -> resolveViaDoh(dnsServer, "one.one.one.one", "/dns-query", dnsQuery)
+                ?: encryptedFallback()
+            "194.242.2.2", "194.242.2.3" -> resolveViaDoh(dnsServer, "dns.mullvad.net", "/dns-query", dnsQuery)
+                ?: encryptedFallback()
+            "45.90.28.0", "45.90.30.0" -> resolveViaDoh(dnsServer, "dns.nextdns.io", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
             "149.112.112.112", "9.9.9.9" -> resolveViaDot(dnsServer, "dns.quad9.net", dnsQuery)
                 ?: resolveViaDoh("1.1.1.2", "security.cloudflare-dns.com", "/dns-query", dnsQuery)
-            "94.140.14.14" -> resolveViaDoh("94.140.14.14", "dns.adguard-dns.com", "/dns-query", dnsQuery)
+            "94.140.14.14", "94.140.15.15" -> resolveViaDoh(dnsServer, "dns.adguard-dns.com", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
-            "94.140.14.15" -> resolveViaDoh("94.140.14.15", "family.adguard-dns.com", "/dns-query", dnsQuery)
+            "94.140.14.15", "94.140.15.16" -> resolveViaDoh(dnsServer, "family.adguard-dns.com", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
             "76.76.2.1" -> resolveViaDoh("76.76.2.1", "freedns.controld.com", "/p1", dnsQuery)
                 ?: encryptedFallback()
@@ -4513,8 +4559,8 @@ class NabzVpnService : VpnService() {
             consecutiveDnsFailures.set(0)
             recordResolvedDnsIps(queryDomain, answer)
             if (cacheKey != null) {
-                if (dnsCache.size > 400) dnsCache.clear()
-                dnsCache[cacheKey] = CachedDnsEntry(answer.copyOf(), System.currentTimeMillis() + 45000L)
+                if (dnsCache.size > 1200) dnsCache.clear()
+                dnsCache[cacheKey] = CachedDnsEntry(answer.copyOf(), System.currentTimeMillis() + 75000L)
             }
         } else {
             val fails = consecutiveDnsFailures.incrementAndGet()
@@ -4928,9 +4974,9 @@ class NabzVpnService : VpnService() {
                         tunOut.write(synAck)
                     }
 
-                    // Relay large 16 KB upstream reads segmented to adaptive MTU MSS for full-speed TCP transfers
+                    // Relay large 32 KB upstream reads segmented to adaptive MTU MSS for full-speed TCP transfers
                     val mssVal = maxOf(536, activeMtu - 40)
-                    val rxBuf = ByteArray(16384)
+                    val rxBuf = ByteArray(32768)
                     val segBuf = ByteArray(mssVal)
                     while (isRunning && s.active && !conn.isClosed()) {
                         val n = try {
@@ -5157,7 +5203,7 @@ class NabzVpnService : VpnService() {
             protect(sock)
             sock.tcpNoDelay = true
             sock.keepAlive = true
-            val bufBytes = if (mode == "hysteria-http" || mode == "hysteria2") 524288 else 262144
+            val bufBytes = if (mode == "hysteria-http" || mode == "hysteria2") 1048576 else 524288
             try { sock.sendBufferSize = bufBytes } catch (_: Exception) {}
             try { sock.receiveBufferSize = bufBytes } catch (_: Exception) {}
             if (mode == "hysteria-http" || mode == "hysteria2") {
@@ -6545,24 +6591,29 @@ class NabzHotshareService : Service() {
 }
 ''')
 
-        # 7. README.md
-        z.writestr('README.md', '''# NABZ TUNNEL VPN - Native Android Project (Package: com.nabz.tunnel)
+        # 7. Store Publishing & Compliance Artifacts inside source ZIP
+        if os.path.exists('public/PrivacyInfo.xcprivacy'):
+            z.write('public/PrivacyInfo.xcprivacy', arcname='store-compliance/PrivacyInfo.xcprivacy')
+        if os.path.exists('public/store-compliance.json'):
+            z.write('public/store-compliance.json', arcname='store-compliance/store_compliance.json')
 
-## Real Android Security & VPN Features:
-- Real `VpnService` with TUN interface (`VpnService.Builder`)
-- Stateful Layer 3 IPv4 TCP + UDP NAT packet forwarder with IPv6 sinkhole/leak guard (`::/0`)
-- Verified DoH (HTTPS RFC 8484) & DoT (TLS 853) with strict hostname verification
-- Reconnect Kill Switch holding TUN traffic dropped during physical network drops
-- Active network monitoring with `ConnectivityManager.NetworkCallback` & `onRevoke()` cleanup
-- Hardened WebView bridge (`allowFileAccess = false`, restricted `VIRTUAL_HOST`, JSON-quoted callbacks)
+        # 8. README.md
+        z.writestr('README.md', '''# NABZ TUNNEL VPN - Native Android & Store-Ready Project (Package: com.nabz.tunnel)
 
-## Quick Build Steps:
-1. Open this directory in Android Studio.
-2. Connect your Android phone or Android Emulator.
-3. Click "Run" or execute:
-   `./gradlew assembleRelease`
-4. The output APK will be in:
-   `app/build/outputs/apk/release/app-release-unsigned.apk`
+## Real Android Security & High-Capacity VPN Features:
+- Real `VpnService` with TUN interface (`VpnService.Builder`) + Play Store Prominent Disclosure
+- High-capacity 1024-session IPv4 TCP + UDP NAT forwarder (1MB Hysteria socket buffers, 32KB reads) & IPv6 leak guard (`::/0`)
+- Active Auto-Select benchmarking across all provisioned servers on Connect
+- Verified DoH (HTTPS RFC 8484) & DoT (TLS 853) with strict TLS 1.3 / AEAD verification
+- Reconnect Kill Switch holding TUN traffic dropped during physical network transitions
+
+## Play Store & App Store Build Commands:
+- Google Play Store Signed AAB (strips `REQUEST_INSTALL_PACKAGES`, R8 minified):
+  `./gradlew bundlePlayStoreRelease`
+- Direct-Download Self-Updating APK:
+  `./gradlew assembleDirectApkRelease`
+- Apple App Store:
+  Bundle `store-compliance/PrivacyInfo.xcprivacy` in Xcode target and use `.mobileconfig` DoH profiles.
 ''')
 
     print(f"Created Android Studio Source ZIP: {zip_path} ({os.path.getsize(zip_path)} bytes)")

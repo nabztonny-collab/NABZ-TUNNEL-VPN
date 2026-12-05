@@ -2,12 +2,14 @@
   "id": "/",
   "name": "NABZ TUNNEL VPN Cross-Platform",
   "short_name": "NABZ VPN",
-  "description": "NABZ TUNNEL VPN Android VpnService and Encrypted DNS (DoH/DoT) + V2Ray TLS 1.3 client by Nabz Technologies.",
+  "description": "High-capacity Tunnel VPN & Encrypted Shield client for Android, iOS, and macOS with active auto-route selection and TLS 1.3 security.",
   "theme_color": "#ab1d96",
   "background_color": "#0d0d12",
   "display": "standalone",
+  "orientation": "portrait",
   "start_url": "/",
   "scope": "/",
+  "categories": ["utilities", "security", "productivity"],
   "icons": [
     {
       "src": "/pwa-192x192.png",
