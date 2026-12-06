@@ -29,6 +29,13 @@ import {
   parseTunnelUriToServer,
 } from '../src/utils/tunnelParser';
 import { validateUpdateOriginInput } from '../src/utils/updateOrigin';
+import { hasConfigBundleContentChanged } from '../src/utils/configValidation';
+import {
+  buildWelcomeVersionKey,
+  getUpdateReleaseKey,
+  shouldShowUpdateBanner,
+  shouldShowWelcomePopup,
+} from '../src/utils/updateState';
 import { createNabzApp } from '../server';
 
 describe('Security, SSRF & Network Utilities', () => {
@@ -283,6 +290,47 @@ describe('Security, SSRF & Network Utilities', () => {
     const complianceJson = JSON.parse(fs.readFileSync(storeCompliancePath, 'utf8'));
     assert.equal(complianceJson.versionName, '10.0.21');
     assert.equal(complianceJson.versionCode, 190083);
+
+    const welcomeKey21 = buildWelcomeVersionKey(190083, '10.0.21');
+    assert.equal(shouldShowWelcomePopup('', welcomeKey21), true);
+    assert.equal(shouldShowWelcomePopup(welcomeKey21, welcomeKey21), false);
+    assert.equal(shouldShowWelcomePopup(welcomeKey21, buildWelcomeVersionKey(190084, '10.0.22')), true);
+
+    const bundle21 = buildVerifiedConfigBundle('10.0.21', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
+    assert.equal(hasConfigBundleContentChanged(bundle21, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
+    const sampleManifest = {
+      latestVersionCode: 190083,
+      configVersion: '10.0.21',
+      configBundle: bundle21,
+    };
+    const relKey = getUpdateReleaseKey(sampleManifest);
+    assert.equal(
+      shouldShowUpdateBanner({
+        hasUpdateAvailable: true,
+        mandatory: false,
+        dismissedUpdateKey: relKey,
+        manifest: sampleManifest,
+      }),
+      false
+    );
+    assert.equal(
+      shouldShowUpdateBanner({
+        hasUpdateAvailable: true,
+        mandatory: true,
+        dismissedUpdateKey: relKey,
+        manifest: sampleManifest,
+      }),
+      true
+    );
+    assert.equal(
+      shouldShowUpdateBanner({
+        hasUpdateAvailable: true,
+        mandatory: false,
+        dismissedUpdateKey: relKey,
+        manifest: { ...sampleManifest, latestVersionCode: 190084 },
+      }),
+      true
+    );
   });
 });
 

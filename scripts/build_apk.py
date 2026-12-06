@@ -1899,6 +1899,25 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun getDismissedWelcomeKey(): String {
+            return getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString("dismissed_welcome_key", "") ?: ""
+        }
+
+        @JavascriptInterface
+        fun setDismissedWelcomeKey(key: String) {
+            getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("dismissed_welcome_key", key.trim().take(64))
+                .commit()
+        }
+
+        @JavascriptInterface
+        fun clearUpdateNotification() {
+            cancelUpdateNotification()
+        }
+
+        @JavascriptInterface
         fun getInstalledAppVersion(): String {
             return try {
                 val info = packageManager.getPackageInfo(packageName, 0)
@@ -1909,7 +1928,11 @@ class MainActivity : Activity() {
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
                 if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.21") < 0)) {
-                    prefs.edit().remove("active_config_json").remove("active_config_version").apply()
+                    prefs.edit()
+                        .remove("active_config_json")
+                        .remove("active_config_version")
+                        .remove("active_config_bundle_sha256")
+                        .commit()
                     storedVer = "10.0.21"
                 }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1927,6 +1950,7 @@ class MainActivity : Activity() {
                     put("signingCertSha256", getOwnSigningCertSha256())
                     put("canInstallPackages", canInstall)
                     put("storedConfigVersion", storedVer)
+                    put("storedConfigBundleSha256", prefs.getString("active_config_bundle_sha256", ""))
                     put("hasBackupConfig", hasBackup)
                     put("lastConfigUpdatedAt", prefs.getString("last_config_updated_at", ""))
                     put("lastApkUpdatedAt", prefs.getString("last_apk_updated_at", ""))
@@ -1945,7 +1969,11 @@ class MainActivity : Activity() {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
             val storedVer = prefs.getString("active_config_version", "") ?: ""
             if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.21") < 0)) {
-                prefs.edit().remove("active_config_json").remove("active_config_version").apply()
+                prefs.edit()
+                    .remove("active_config_json")
+                    .remove("active_config_version")
+                    .remove("active_config_bundle_sha256")
+                    .commit()
                 return ""
             }
             return prefs.getString("active_config_json", "") ?: ""
@@ -1972,12 +2000,14 @@ class MainActivity : Activity() {
                 }
                 val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
                 val rolledVer = bundle.optString("version", "10.0.21")
+                val rolledSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
                 prefs.edit()
                     .putString("active_config_json", bundle.toString())
                     .putString("active_config_version", rolledVer)
+                    .putString("active_config_bundle_sha256", rolledSha)
                     .putString("last_config_updated_at", updatedAt)
                     .remove("backup_config_json")
-                    .apply()
+                    .commit()
                 JSONObject().apply {
                     put("ok", true)
                     put("configVersion", rolledVer)
@@ -2009,14 +2039,22 @@ class MainActivity : Activity() {
             try {
                 val latestCode = manifest.optLong("latestVersionCode", 0L)
                 val configVer = manifest.optString("configVersion", "").trim()
-                val rawStored = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString("active_config_version", "10.0.21") ?: "10.0.21"
+                val bundleObj = manifest.optJSONObject("configBundle")
+                val bundleSha = bundleObj?.optString("bundleSha256", "")?.trim()?.lowercase(Locale.US) ?: ""
+                val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                val rawStored = prefs.getString("active_config_version", "10.0.21") ?: "10.0.21"
                 val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.21") < 0) "10.0.21" else rawStored
+                val storedBundleSha = (prefs.getString("active_config_bundle_sha256", "") ?: "").trim().lowercase(Locale.US)
                 val hasApkUpdate = latestCode > installedCode
-                val hasCfgUpdate = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
-                if (!hasApkUpdate && !hasCfgUpdate) return
+                val hasVersionBump = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
+                val hasBundleChange = !hasVersionBump && bundleSha.isNotEmpty() && storedBundleSha.isNotEmpty() && bundleSha != storedBundleSha
+                val hasCfgUpdate = hasVersionBump || hasBundleChange
+                if (!hasApkUpdate && !hasCfgUpdate) {
+                    cancelUpdateNotification()
+                    return
+                }
 
-                val notifyKey = "${latestCode}_${configVer}"
+                val notifyKey = "${latestCode}_${configVer}_${bundleSha}"
                 if (lastNotifiedUpdateKey == notifyKey) return
                 lastNotifiedUpdateKey = notifyKey
 
@@ -2137,14 +2175,24 @@ class MainActivity : Activity() {
                         throw IllegalArgumentException(err)
                     }
                     val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
+                    val appliedBundleSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
                     val editor = prefs.edit()
                     if (!previousConfig.isNullOrEmpty()) {
                         editor.putString("backup_config_json", previousConfig)
                     }
                     editor.putString("active_config_json", bundle.toString())
                     editor.putString("active_config_version", bundle.optString("version", "10.0.21"))
+                    editor.putString("active_config_bundle_sha256", appliedBundleSha)
                     editor.putString("last_config_updated_at", updatedAt)
-                    editor.apply()
+                    editor.commit()
+                    val pkgInfoNow = packageManager.getPackageInfo(packageName, 0)
+                    val instCodeNow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfoNow.longVersionCode else {
+                        @Suppress("DEPRECATION")
+                        pkgInfoNow.versionCode.toLong()
+                    }
+                    if (manifest.optLong("latestVersionCode", 0L) <= instCodeNow) {
+                        cancelUpdateNotification()
+                    }
 
                     reply.put("ok", true)
                     reply.put("source", sourceMode)
@@ -2950,11 +2998,28 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun cancelUpdateNotification() {
+        try {
+            lastNotifiedUpdateKey = ""
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(UPDATE_NOTIFICATION_ID)
+        } catch (_: Exception) {}
+    }
+
+    private fun consumeOpenUpdateExtra(targetIntent: Intent?) {
+        if (targetIntent == null) return
+        val fromHistory = (targetIntent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!fromHistory && targetIntent.getBooleanExtra("open_update", false)) {
+            pendingOpenUpdateScreen = true
+        }
+        targetIntent.removeExtra("open_update")
+    }
+
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent?.getBooleanExtra("open_update", false) == true) {
-            pendingOpenUpdateScreen = true
+        consumeOpenUpdateExtra(intent)
+        if (pendingOpenUpdateScreen) {
             syncLiveStateToWebView()
         }
     }
@@ -2980,7 +3045,12 @@ class MainActivity : Activity() {
                 .apply {
                     if (verified) putString("last_apk_updated_at", updatedAt)
                 }
-                .apply()
+                .commit()
+
+            if (verified) {
+                pendingOpenUpdateScreen = false
+                cancelUpdateNotification()
+            }
 
             val payload = JSONObject().apply {
                 put("verified", verified)
@@ -3011,9 +3081,7 @@ class MainActivity : Activity() {
         val savedMode = getSavedThemeMode()
         applyWindowColors(savedMode)
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra("open_update", false) == true) {
-            pendingOpenUpdateScreen = true
-        }
+        consumeOpenUpdateExtra(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {

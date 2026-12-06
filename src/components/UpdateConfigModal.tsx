@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { ConfigBundlePayload, NetworkPayload, UpdateManifest, VPNServer } from '../types/vpn';
 import { hasConfigBundleContentChanged, validateConfigBundleBrowser } from '../utils/configValidation';
+import { APPLIED_BUNDLE_SHA_STORAGE_KEY } from '../utils/updateState';
 import {
   DEFAULT_UPDATE_ORIGIN,
   getEffectiveUpdateOrigin,
@@ -318,8 +319,20 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   const hasVersionConfigUpdate = Boolean(
     manifest && compareVersions(manifest.configVersion, currentVersion) > 0
   );
+  let appliedBundleSha = '';
+  try {
+    appliedBundleSha = (localStorage.getItem(APPLIED_BUNDLE_SHA_STORAGE_KEY) || '').trim().toLowerCase();
+  } catch {}
+  const remoteBundleSha = String(manifest?.configBundle?.bundleSha256 || '').trim().toLowerCase();
+  const alreadyAppliedBundle = Boolean(
+    remoteBundleSha &&
+      appliedBundleSha &&
+      remoteBundleSha === appliedBundleSha &&
+      !hasVersionConfigUpdate
+  );
   const hasBundleDiff = Boolean(
-    manifest?.configBundle &&
+    !alreadyAppliedBundle &&
+      manifest?.configBundle &&
       activeServers.length > 0 &&
       hasConfigBundleContentChanged(manifest.configBundle, activeServers, activePayloads)
   );
@@ -403,6 +416,9 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
             localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
             localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
           } catch {}
+          try {
+            localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
+          } catch {}
           onApplyConfigBundle?.(verified.bundle);
           onUpdateSuccess(verified.bundle.version);
           refreshInstalledInfo();
@@ -478,6 +494,9 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         return;
       }
 
+      try {
+        bridge?.clearUpdateNotification?.();
+      } catch {}
       setFeedback({
         type: 'success',
         text: `Configuration updated and verified (v${manifest.configVersion}).`,

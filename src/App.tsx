@@ -21,6 +21,15 @@ import {
   SERVERS_DATA,
 } from './data/vpnData';
 import { validateConfigBundleBrowser, hasConfigBundleContentChanged } from './utils/configValidation';
+import {
+  APPLIED_BUNDLE_SHA_STORAGE_KEY,
+  DISMISSED_UPDATE_KEY_STORAGE_KEY,
+  WELCOME_ACK_STORAGE_KEY,
+  buildWelcomeVersionKey,
+  getUpdateReleaseKey,
+  shouldShowUpdateBanner,
+  shouldShowWelcomePopup,
+} from './utils/updateState';
 import { soundManager } from './utils/soundEffects';
 import { HeaderBar } from './components/HeaderBar';
 import { NabzLogo } from './components/NabzLogo';
@@ -44,6 +53,48 @@ const BUNDLED_VERSION_CODE = 190083;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 const VPN_DISCLOSURE_STORAGE_KEY = 'nabz_vpn_disclosure_v1';
+
+function readWelcomeVersionKey(): string {
+  try {
+    const raw = (window as any).AndroidVpn?.getInstalledAppVersion?.();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return buildWelcomeVersionKey(
+        parsed.versionCode || BUNDLED_VERSION_CODE,
+        parsed.versionName || BUNDLED_CONFIG_VERSION
+      );
+    }
+  } catch {}
+  return buildWelcomeVersionKey(BUNDLED_VERSION_CODE, BUNDLED_CONFIG_VERSION);
+}
+
+function readDismissedWelcomeKey(expectedKey: string): string {
+  try {
+    const localVal = localStorage.getItem(WELCOME_ACK_STORAGE_KEY) || '';
+    if (localVal === expectedKey) return localVal;
+  } catch {}
+  try {
+    const nativeVal = String((window as any).AndroidVpn?.getDismissedWelcomeKey?.() || '').trim();
+    if (nativeVal) return nativeVal;
+  } catch {}
+  return '';
+}
+
+function readDismissedUpdateKey(): string {
+  try {
+    return localStorage.getItem(DISMISSED_UPDATE_KEY_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function readAppliedBundleSha256(): string {
+  try {
+    return (localStorage.getItem(APPLIED_BUNDLE_SHA_STORAGE_KEY) || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
 
 interface ActiveSessionData {
   sessionId: string;
@@ -249,7 +300,11 @@ function NabzMainApp() {
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [isAppleSetupOpen, setIsAppleSetupOpen] = useState(false);
-  const [isWelcomeOpen, setIsWelcomeOpen] = useState<boolean>(true);
+  const [welcomeVersionKey] = useState<string>(readWelcomeVersionKey);
+  const [isWelcomeOpen, setIsWelcomeOpen] = useState<boolean>(() => {
+    const key = readWelcomeVersionKey();
+    return shouldShowWelcomePopup(readDismissedWelcomeKey(key), key);
+  });
   const [vpnDisclosureAccepted, setVpnDisclosureAccepted] = useState<boolean>(() => {
     try {
       return localStorage.getItem(VPN_DISCLOSURE_STORAGE_KEY) === 'true';
@@ -265,7 +320,7 @@ function NabzMainApp() {
   // Background Update State
   const [backgroundManifest, setBackgroundManifest] = useState<UpdateManifest | null>(null);
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string>(readDismissedUpdateKey);
   const [hasConfigBackup, setHasConfigBackup] = useState<boolean>(() => {
     try {
       return Boolean(localStorage.getItem('nabz_backup_config_v1'));
@@ -286,6 +341,8 @@ function NabzMainApp() {
   const configVersionRef = useRef<string>(configVersion);
   const serversListRef = useRef<VPNServer[]>(serversList);
   const payloadsListRef = useRef<NetworkPayload[]>(payloadsList);
+  const appliedBundleSha256Ref = useRef<string>(readAppliedBundleSha256());
+  const restoreDonePromiseRef = useRef<Promise<void>>(Promise.resolve());
   const zeroLogRef = useRef<boolean>(zeroLogMode);
   const autoConnectRanRef = useRef<boolean>(false);
   const performConnectRef = useRef<() => Promise<void>>(async () => {});
@@ -375,7 +432,7 @@ function NabzMainApp() {
 
   const isNativeWebView = () => isNativeAndroidRuntime();
 
-  // Fetch Dynamic Endpoints & Gateways (merged safely with native bundled definitions)
+  // Fetch Dynamic Endpoints & Gateways (never overwrite a verified stored config bundle when offline/404)
   useEffect(() => {
     const base = isNativeWebView() ? getEffectiveUpdateOrigin() : '';
 
@@ -393,22 +450,32 @@ function NabzMainApp() {
       safeFetchJson(`${base}/api/gateways`),
     ])
       .then(([nodesData, gwData]) => {
-        const remoteNodes: VPNServer[] =
-          Array.isArray(nodesData?.nodes) && nodesData.nodes.length > 0
-            ? nodesData.nodes.map((rn: VPNServer) => {
-                const local = SERVERS_DATA.find((s) => s.id === rn.id);
-                return local ? { ...local, ...rn, ip: local.ip, port: local.port, host: local.host, dns: local.dns } : rn;
-              })
-            : SERVERS_DATA;
-        const merged: VPNServer[] = [];
-        const seen = new Set<string>();
-        for (const item of remoteNodes) {
-          if (item && item.id && item.tunnelMode !== 'openvpn' && !seen.has(item.id)) {
-            seen.add(item.id);
-            merged.push(item);
-          }
+        if (Array.isArray(nodesData?.nodes) && nodesData.nodes.length > 0) {
+          setServersList((prev) => {
+            if (appliedBundleSha256Ref.current) {
+              return prev;
+            }
+            const savedCustom = loadSavedCustomServers();
+            const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
+            const remoteNodes: VPNServer[] = nodesData.nodes.map((rn: VPNServer) => {
+              const local = SERVERS_DATA.find((s) => s.id === rn.id);
+              return local
+                ? { ...local, ...rn, ip: local.ip, port: local.port, host: local.host, dns: local.dns }
+                : rn;
+            });
+            const merged: VPNServer[] = [];
+            const seen = new Set<string>();
+            for (const item of [...remoteNodes, ...savedCustom, ...embeddedOvpn]) {
+              if (item && item.id && !seen.has(item.id)) {
+                seen.add(item.id);
+                merged.push(item);
+              }
+            }
+            const nextList = merged.length > 0 ? merged : prev;
+            serversListRef.current = nextList;
+            return nextList;
+          });
         }
-        setServersList(merged.length > 0 ? merged : SERVERS_DATA);
 
         if (Array.isArray(gwData?.gateways) && gwData.gateways.length > 0) {
           setGatewaysList(gwData.gateways);
@@ -418,6 +485,7 @@ function NabzMainApp() {
   }, []);
 
   const applyVerifiedConfigBundle = useCallback((bundle: ConfigBundlePayload) => {
+    const normBundleSha = String(bundle.bundleSha256 || '').trim().toLowerCase();
     try {
       const currentRaw = localStorage.getItem('nabz_active_config_v1');
       if (currentRaw) {
@@ -426,7 +494,11 @@ function NabzMainApp() {
       }
       localStorage.setItem('nabz_active_config_v1', JSON.stringify(bundle));
       localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
+      if (normBundleSha) {
+        localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, normBundleSha);
+      }
     } catch {}
+    appliedBundleSha256Ref.current = normBundleSha;
     const savedCustom = loadSavedCustomServers();
     setServersList((prev) => {
       const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
@@ -434,11 +506,14 @@ function NabzMainApp() {
       for (const cs of [...savedCustom, ...embeddedOvpn]) {
         if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
       }
+      serversListRef.current = mergedServers;
       setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
       return mergedServers;
     });
     setConfigVersion(bundle.version);
+    configVersionRef.current = bundle.version;
     setPayloadsList(bundle.payloads);
+    payloadsListRef.current = bundle.payloads;
     setSelectedPayload(
       (prev) => bundle.payloads.find((p) => p.id === prev.id) || bundle.payloads[0]
     );
@@ -463,6 +538,8 @@ function NabzMainApp() {
       const parsed = JSON.parse(rawBackup);
       const check = await validateConfigBundleBrowser(parsed);
       if (!check.ok) return false;
+      const normBundleSha = String(check.bundle.bundleSha256 || '').trim().toLowerCase();
+      appliedBundleSha256Ref.current = normBundleSha;
       const savedCustom = loadSavedCustomServers();
       setServersList((prev) => {
         const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
@@ -470,16 +547,21 @@ function NabzMainApp() {
         for (const cs of [...savedCustom, ...embeddedOvpn]) {
           if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
         }
+        serversListRef.current = mergedServers;
         setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
         return mergedServers;
       });
       setConfigVersion(check.bundle.version);
       configVersionRef.current = check.bundle.version;
       setPayloadsList(check.bundle.payloads);
+      payloadsListRef.current = check.bundle.payloads;
       setSelectedPayload(
         (prev) => check.bundle.payloads.find((p) => p.id === prev.id) || check.bundle.payloads[0]
       );
       localStorage.setItem('nabz_active_config_v1', JSON.stringify(check.bundle));
+      if (normBundleSha) {
+        localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, normBundleSha);
+      }
       addLog(`Restored previous verified config v${check.bundle.version}.`, 'warn');
       return true;
     } catch {
@@ -501,7 +583,9 @@ function NabzMainApp() {
         if (typeof parsed?.version === 'string' && /^19\./.test(parsed.version.trim())) {
           try {
             localStorage.removeItem('nabz_active_config_v1');
+            localStorage.removeItem(APPLIED_BUNDLE_SHA_STORAGE_KEY);
           } catch {}
+          appliedBundleSha256Ref.current = '';
           return;
         }
         const check = await validateConfigBundleBrowser(parsed);
@@ -509,9 +593,18 @@ function NabzMainApp() {
           if (compareVersions(check.bundle.version, BUNDLED_CONFIG_VERSION) < 0) {
             try {
               localStorage.removeItem('nabz_active_config_v1');
+              localStorage.removeItem(APPLIED_BUNDLE_SHA_STORAGE_KEY);
             } catch {}
+            appliedBundleSha256Ref.current = '';
             return;
           }
+          const normBundleSha = String(check.bundle.bundleSha256 || '').trim().toLowerCase();
+          appliedBundleSha256Ref.current = normBundleSha;
+          try {
+            if (normBundleSha) {
+              localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, normBundleSha);
+            }
+          } catch {}
           const savedCustom = loadSavedCustomServers();
           setServersList((prev) => {
             const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
@@ -519,11 +612,14 @@ function NabzMainApp() {
             for (const cs of [...savedCustom, ...embeddedOvpn]) {
               if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
             }
+            serversListRef.current = mergedServers;
             setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
             return mergedServers;
           });
           setConfigVersion(check.bundle.version);
+          configVersionRef.current = check.bundle.version;
           setPayloadsList(check.bundle.payloads);
+          payloadsListRef.current = check.bundle.payloads;
           setSelectedPayload(
             (prev) =>
               check.bundle.payloads.find((p) => p.id === prev.id) || check.bundle.payloads[0]
@@ -531,20 +627,30 @@ function NabzMainApp() {
         }
       } catch {}
     }
-    restoreSavedConfig();
+    restoreDonePromiseRef.current = restoreSavedConfig();
     return () => {
       active = false;
     };
   }, []);
 
-  const evaluateUpdateManifest = useCallback(
+  const computePendingUpdateFlags = useCallback(
     (manifest: UpdateManifest, installedCode: number) => {
       const hasApk = Boolean(manifest && manifest.latestVersionCode > installedCode);
       const hasVersionBump = Boolean(
         manifest && compareVersions(manifest.configVersion, configVersionRef.current) > 0
       );
+      const remoteBundleSha = String(manifest?.configBundle?.bundleSha256 || '')
+        .trim()
+        .toLowerCase();
+      const alreadyAppliedBundle = Boolean(
+        remoteBundleSha &&
+          appliedBundleSha256Ref.current &&
+          remoteBundleSha === appliedBundleSha256Ref.current &&
+          !hasVersionBump
+      );
       const hasContentChange = Boolean(
-        manifest?.configBundle &&
+        !alreadyAppliedBundle &&
+          manifest?.configBundle &&
           hasConfigBundleContentChanged(
             manifest.configBundle,
             serversListRef.current,
@@ -552,14 +658,25 @@ function NabzMainApp() {
           )
       );
       const hasCfg = hasVersionBump || hasContentChange;
+      return { hasApk, hasCfg, hasAny: hasApk || hasCfg };
+    },
+    []
+  );
+
+  const evaluateUpdateManifest = useCallback(
+    (manifest: UpdateManifest, installedCode: number) => {
+      const { hasAny } = computePendingUpdateFlags(manifest, installedCode);
       setBackgroundManifest(manifest);
-      if (hasApk || hasCfg) {
+      if (hasAny) {
         setHasUpdateAvailable(true);
       } else {
         setHasUpdateAvailable(false);
+        try {
+          (window as any).AndroidVpn?.clearUpdateNotification?.();
+        } catch {}
       }
     },
-    []
+    [computePendingUpdateFlags]
   );
 
   // Silent background update check + notification trigger
@@ -570,6 +687,7 @@ function NabzMainApp() {
     };
 
     const runBackgroundCheck = async () => {
+      await restoreDonePromiseRef.current.catch(() => {});
       if (!active) return;
       try {
         const bridge = (window as any).AndroidVpn;
@@ -600,18 +718,12 @@ function NabzMainApp() {
           });
           if (active && res?.ok && res.manifest) {
             const code = Number(res.installedVersionCode || installedCode);
-            evaluateUpdateManifest(res.manifest as UpdateManifest, code);
-            const hasApk = res.manifest.latestVersionCode > code;
-            const hasCfg =
-              compareVersions(res.manifest.configVersion, configVersionRef.current) > 0 ||
-              hasConfigBundleContentChanged(
-                res.manifest.configBundle,
-                serversListRef.current,
-                payloadsListRef.current
-              );
-            if (hasApk || hasCfg) {
+            const m = res.manifest as UpdateManifest;
+            evaluateUpdateManifest(m, code);
+            const flags = computePendingUpdateFlags(m, code);
+            if (flags.hasAny) {
               addLog(
-                `Background check: Update ${hasApk ? `v${res.manifest.latestVersion}` : `v${res.manifest.configVersion}`} available.`,
+                `Background check: Update ${flags.hasApk ? `v${m.latestVersion}` : `v${m.configVersion}`} available.`,
                 'info'
               );
             }
@@ -648,15 +760,8 @@ function NabzMainApp() {
             if (!active) return;
             const manifest = JSON.parse(rawText) as UpdateManifest;
             evaluateUpdateManifest(manifest, installedCode);
-            if (
-              manifest.latestVersionCode > installedCode ||
-              compareVersions(manifest.configVersion, configVersionRef.current) > 0 ||
-              hasConfigBundleContentChanged(
-                manifest.configBundle,
-                serversListRef.current,
-                payloadsListRef.current
-              )
-            ) {
+            const flags = computePendingUpdateFlags(manifest, installedCode);
+            if (flags.hasAny) {
               addLog(`Background check: Update available (v${manifest.latestVersion}).`, 'info');
             }
             break;
@@ -672,7 +777,7 @@ function NabzMainApp() {
       clearTimeout(initialTimer);
       clearInterval(periodicTimer);
     };
-  }, [addLog, evaluateUpdateManifest]);
+  }, [addLog, computePendingUpdateFlags, evaluateUpdateManifest]);
 
   // Measure live RTT when server changes (when auto-select is active, benchmark fastest server live)
   useEffect(() => {
@@ -1723,7 +1828,12 @@ function NabzMainApp() {
             </button>
           </div>
 
-          {hasUpdateAvailable && (!updateBannerDismissed || backgroundManifest?.mandatory) && (
+          {shouldShowUpdateBanner({
+            hasUpdateAvailable,
+            mandatory: Boolean(backgroundManifest?.mandatory),
+            dismissedUpdateKey,
+            manifest: backgroundManifest,
+          }) && (
             <div className="w-full rounded-xl bg-white/95 text-[#0b1f51] border border-blue-200 shadow-lg px-3 py-2 flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1745,7 +1855,18 @@ function NabzMainApp() {
               {!backgroundManifest?.mandatory && (
                 <button
                   type="button"
-                  onClick={() => setUpdateBannerDismissed(true)}
+                  onClick={() => {
+                    const releaseKey = getUpdateReleaseKey(backgroundManifest);
+                    if (releaseKey) {
+                      try {
+                        localStorage.setItem(DISMISSED_UPDATE_KEY_STORAGE_KEY, releaseKey);
+                      } catch {}
+                      setDismissedUpdateKey(releaseKey);
+                    }
+                    try {
+                      (window as any).AndroidVpn?.clearUpdateNotification?.();
+                    } catch {}
+                  }}
                   aria-label="Dismiss update notification"
                   className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
                 >
@@ -1934,7 +2055,15 @@ function NabzMainApp() {
       <WelcomePopupModal
         isOpen={isWelcomeOpen}
         version={configVersion}
-        onClose={() => setIsWelcomeOpen(false)}
+        onClose={() => {
+          try {
+            localStorage.setItem(WELCOME_ACK_STORAGE_KEY, welcomeVersionKey);
+          } catch {}
+          try {
+            (window as any).AndroidVpn?.setDismissedWelcomeKey?.(welcomeVersionKey);
+          } catch {}
+          setIsWelcomeOpen(false);
+        }}
       />
 
       {isVpnDisclosureOpen && (
