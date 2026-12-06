@@ -101,7 +101,48 @@ function loadSavedCustomServers(): VPNServer[] {
   }
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected application error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-[#180b21] text-white text-center space-y-3">
+          <h2 className="text-lg font-extrabold uppercase">NABZ TUNNEL VPN</h2>
+          <p className="text-xs text-slate-300 max-w-xs">
+            A display issue occurred: {this.state.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-lg bg-[#ab1d96] text-white text-xs font-bold cursor-pointer"
+          >
+            Reload Interface
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <NabzMainApp />
+    </AppErrorBoundary>
+  );
+}
+
+function NabzMainApp() {
   const [theme, setTheme] = useState<AppTheme>(resolveInitialTheme);
 
   // Config & Endpoints
@@ -225,6 +266,13 @@ export default function App() {
   const [backgroundManifest, setBackgroundManifest] = useState<UpdateManifest | null>(null);
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
+  const [hasConfigBackup, setHasConfigBackup] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem('nabz_backup_config_v1'));
+    } catch {
+      return false;
+    }
+  });
 
   // Stopwatch & Bounded Reconnect Refs
   const [durationSeconds, setDurationSeconds] = useState(0);
@@ -369,7 +417,16 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const applyVerifiedConfigBundle = (bundle: ConfigBundlePayload) => {
+  const applyVerifiedConfigBundle = useCallback((bundle: ConfigBundlePayload) => {
+    try {
+      const currentRaw = localStorage.getItem('nabz_active_config_v1');
+      if (currentRaw) {
+        localStorage.setItem('nabz_backup_config_v1', currentRaw);
+        setHasConfigBackup(true);
+      }
+      localStorage.setItem('nabz_active_config_v1', JSON.stringify(bundle));
+      localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
+    } catch {}
     const savedCustom = loadSavedCustomServers();
     setServersList((prev) => {
       const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
@@ -386,7 +443,49 @@ export default function App() {
       (prev) => bundle.payloads.find((p) => p.id === prev.id) || bundle.payloads[0]
     );
     addLog(`Applied verified config bundle v${bundle.version}.`, 'success');
-  };
+  }, [addLog]);
+
+  const handleRollbackConfig = useCallback(async (): Promise<boolean> => {
+    try {
+      const bridge = (window as any).AndroidVpn;
+      let rawBackup: string | null = null;
+      if (typeof bridge?.rollbackConfig === 'function') {
+        const resRaw = bridge.rollbackConfig();
+        const res = JSON.parse(resRaw || '{}');
+        if (res.ok && res.configBundle) {
+          rawBackup = JSON.stringify(res.configBundle);
+        }
+      }
+      if (!rawBackup) {
+        rawBackup = localStorage.getItem('nabz_backup_config_v1');
+      }
+      if (!rawBackup) return false;
+      const parsed = JSON.parse(rawBackup);
+      const check = await validateConfigBundleBrowser(parsed);
+      if (!check.ok) return false;
+      const savedCustom = loadSavedCustomServers();
+      setServersList((prev) => {
+        const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
+        const mergedServers: VPNServer[] = [...check.bundle.servers];
+        for (const cs of [...savedCustom, ...embeddedOvpn]) {
+          if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
+        }
+        setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
+        return mergedServers;
+      });
+      setConfigVersion(check.bundle.version);
+      configVersionRef.current = check.bundle.version;
+      setPayloadsList(check.bundle.payloads);
+      setSelectedPayload(
+        (prev) => check.bundle.payloads.find((p) => p.id === prev.id) || check.bundle.payloads[0]
+      );
+      localStorage.setItem('nabz_active_config_v1', JSON.stringify(check.bundle));
+      addLog(`Restored previous verified config v${check.bundle.version}.`, 'warn');
+      return true;
+    } catch {
+      return false;
+    }
+  }, [addLog]);
 
   useEffect(() => {
     let active = true;
@@ -1114,20 +1213,34 @@ export default function App() {
       return;
     }
 
+    const useAdBlockOverride =
+      effectiveTunnelMode === 'dns-shield' &&
+      selectedPayload.id === 'ad-tracker-shield' &&
+      !targetServer.adBlockEnabled &&
+      Boolean(selectedPayload.dnsIp);
+
     const effectiveIp =
       selectedPayload.id === 'custom-dns-profile' && selectedPayload.dnsIp
         ? selectedPayload.dnsIp
+        : useAdBlockOverride
+        ? selectedPayload.dnsIp!
         : targetServer.ip;
     const effectiveDns =
       selectedPayload.id === 'custom-dns-profile' && selectedPayload.dnsIp
         ? selectedPayload.dnsIp
+        : useAdBlockOverride
+        ? selectedPayload.dnsIp!
         : targetServer.dns || '1.1.1.2';
     const effectiveHost =
       selectedPayload.id === 'custom-dns-profile' && selectedPayload.sniBugHost
         ? selectedPayload.sniBugHost
+        : useAdBlockOverride && selectedPayload.sniBugHost
+        ? selectedPayload.sniBugHost
         : targetServer.host;
     const effectiveDohPath =
       selectedPayload.id === 'custom-dns-profile'
+        ? selectedPayload.dohPath || '/dns-query'
+        : useAdBlockOverride
         ? selectedPayload.dohPath || '/dns-query'
         : targetServer.dohPath || '/dns-query';
     const effectiveProtocol =
@@ -1509,7 +1622,15 @@ export default function App() {
                   <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.4]" />
                 </div>
                 <OperatorIcon
-                  kind={selectedServer.iconKind === 'nabz' ? 'nabz' : 'flag'}
+                  kind={
+                    selectedServer.id === 'auto-select' && resolvedAutoServer
+                      ? resolvedAutoServer.iconKind === 'nabz'
+                        ? 'nabz'
+                        : 'flag'
+                      : selectedServer.iconKind === 'nabz'
+                      ? 'nabz'
+                      : 'flag'
+                  }
                   flag={
                     selectedServer.id === 'auto-select' && resolvedAutoServer
                       ? resolvedAutoServer.flag
@@ -1602,7 +1723,7 @@ export default function App() {
             </button>
           </div>
 
-          {hasUpdateAvailable && !updateBannerDismissed && (
+          {hasUpdateAvailable && (!updateBannerDismissed || backgroundManifest?.mandatory) && (
             <div className="w-full rounded-xl bg-white/95 text-[#0b1f51] border border-blue-200 shadow-lg px-3 py-2 flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1617,18 +1738,20 @@ export default function App() {
                 </span>
                 <span className="min-w-0">
                   <span className="block text-xs font-extrabold leading-tight truncate">
-                    Update Available
+                    {backgroundManifest?.mandatory ? 'Mandatory Update Required' : 'Update Available'}
                   </span>
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setUpdateBannerDismissed(true)}
-                aria-label="Dismiss update notification"
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              {!backgroundManifest?.mandatory && (
+                <button
+                  type="button"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  aria-label="Dismiss update notification"
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 
@@ -1728,6 +1851,12 @@ export default function App() {
         isOpen={isHotshareModalOpen}
         onClose={() => setIsHotshareModalOpen(false)}
         isVpnConnected={connectionState === 'connected'}
+        isFullVpnGateway={Boolean(
+          (selectedServer.id === 'auto-select' && resolvedAutoServer
+            ? resolvedAutoServer
+            : selectedServer
+          ).isFullVpnGateway
+        )}
         onOpenAppleSetup={() => setIsAppleSetupOpen(true)}
       />
 
@@ -1781,6 +1910,8 @@ export default function App() {
         activeServers={serversList}
         activePayloads={payloadsList}
         initialManifest={backgroundManifest}
+        hasConfigBackup={hasConfigBackup}
+        onRollbackConfig={handleRollbackConfig}
         onManifestUpdated={(m, instCode) => {
           evaluateUpdateManifest(m, instCode);
         }}

@@ -99,6 +99,8 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     dns: string[];
     mtu: number;
     protocol: string;
+    tunnelMode: string;
+    isFullVpnGateway: boolean;
     cipher: string;
     payloadId: string;
     username: string;
@@ -935,7 +937,22 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
 
     if (!node) {
+      const gwSlot = getConfiguredGateways().find((g) => g.id === nodeId);
+      if (gwSlot && (!gwSlot.provisioned || !gwSlot.ip)) {
+        return res.status(400).json({
+          status: 'error',
+          classification: 'UNPROVISIONED_GATEWAY',
+          error: `${gwSlot.name} is an unprovisioned gateway slot and requires live server provisioning before connecting.`,
+        });
+      }
       return res.status(400).json({ status: 'error', error: 'Invalid or unprovisioned server selection' });
+    }
+    if (!node.provisioned || !node.ip) {
+      return res.status(400).json({
+        status: 'error',
+        classification: 'UNPROVISIONED_GATEWAY',
+        error: `${node.name} is unavailable because no operational gateway endpoint is provisioned.`,
+      });
     }
 
     const isAutoSelect = node.id === 'auto-select';
@@ -980,11 +997,12 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       });
     }
 
-    const cipherLabel = 'TLS 1.3 Encrypted Shield';
+    const isFullGateway = Boolean(node.isFullVpnGateway) && node.tunnelMode !== 'dns-shield' && node.tunnelMode !== 'hysteria-http';
+    const cipherLabel = isFullGateway ? 'TLS 1.3 Full Gateway Tunnel' : 'TLS 1.3 Encrypted DNS Shield';
 
     pruneSessions();
     const sessionId = crypto.randomBytes(16).toString('hex');
-    const virtualIp = 'Protected Tunnel';
+    const virtualIp = '10.88.66.2';
     const now = Date.now();
 
     const sessionData: TunnelSession = {
@@ -1003,7 +1021,9 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       virtualIp,
       dns: node.dns || ['1.1.1.2', '1.0.0.2'],
       mtu: 1380,
-      protocol: 'NABZ Secure Tunnel',
+      protocol: node.protocol || 'NABZ Secure Tunnel',
+      tunnelMode: node.tunnelMode || 'dns-shield',
+      isFullVpnGateway: isFullGateway,
       cipher: cipherLabel,
       payloadId,
       username,
@@ -1023,7 +1043,8 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         ...safeSession,
         logicalNodeId: isAutoSelect ? 'auto-select' : node.id,
         autoSelectActive: isAutoSelect,
-        nodeIp: `Masked (${node.country})`,
+        adBlockEnabled: Boolean(node.adBlockEnabled || payloadId === 'ad-tracker-shield'),
+        nodeIp: isFullGateway ? `Masked (${node.country})` : 'Encrypted DNS Shield (Direct Device IP)',
       },
     });
   });
@@ -1083,7 +1104,9 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       jitterMs: session.jitterMs,
       packetLossPct: session.packetLossPct,
       virtualIp: session.virtualIp,
-      nodeIp: `Masked (${session.nodeCountry})`,
+      isFullVpnGateway: session.isFullVpnGateway,
+      tunnelMode: session.tunnelMode,
+      nodeIp: session.isFullVpnGateway ? `Masked (${session.nodeCountry})` : 'Encrypted DNS Shield (Direct Device IP)',
       nodeCity: session.nodeCity,
       nodeCountry: session.nodeCountry,
       nodeFlag: session.nodeFlag,
@@ -1252,6 +1275,14 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const apkInfo = getApkArtifactInfo();
     const configBundle = buildCurrentConfigBundle();
 
+    const releaseNotes = [
+      'v10.0.21 (190083) Upgrade for v10.0.20 and earlier users',
+      'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
+      'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
+      'Added two-mode authentic Speed Test (Normal Internet vs VPN-Connected) with zero-byte guards',
+      'Live Privacy & Security verification indicators and configuration bundle rollback support',
+    ];
+
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -1259,8 +1290,10 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       latestVersionCode: APP_VERSION_CODE,
       configVersion: CONFIG_VERSION,
       minSupportedSdk: MIN_SUPPORTED_SDK,
+      minSupportedVersionCode: 190080,
+      mandatory: false,
       publishedAt: new Date().toISOString(),
-      releaseNotes: ['Update Available'],
+      releaseNotes,
       apkAvailable: apkInfo.apkAvailable,
       apkUrl: '/updates/latest.apk',
       apkSizeBytes: apkInfo.apkSizeBytes,
@@ -1312,12 +1345,20 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       latestVersionCode: APP_VERSION_CODE,
       configVersion: CONFIG_VERSION,
       minSupportedSdk: MIN_SUPPORTED_SDK,
+      minSupportedVersionCode: 190080,
+      mandatory: false,
       apkAvailable: apkInfo.apkAvailable,
       apkUrl: '/updates/latest.apk',
       apkSizeBytes: apkInfo.apkSizeBytes,
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
-      releaseNotes: ['Update Available'],
+      releaseNotes: [
+        'v10.0.21 (190083) Upgrade for v10.0.20 and earlier users',
+        'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
+        'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
+        'Added two-mode authentic Speed Test (Normal Internet vs VPN-Connected) with zero-byte guards',
+        'Live Privacy & Security verification indicators and configuration bundle rollback support',
+      ],
       onlineNodes: onlineCount,
       totalNodes: liveChecks.length,
       provisionedGateways,

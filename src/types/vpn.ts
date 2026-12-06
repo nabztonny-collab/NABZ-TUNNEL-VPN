@@ -135,6 +135,8 @@ export interface UpdateManifest {
   latestVersionCode: number;
   configVersion: string;
   minSupportedSdk: number;
+  minSupportedVersionCode?: number;
+  mandatory?: boolean;
   publishedAt: string;
   releaseNotes: string[];
   apkAvailable: boolean;
@@ -149,7 +151,10 @@ export interface UpdateManifest {
   configBundle: ConfigBundlePayload;
 }
 
+export type SpeedTestMode = 'normal' | 'vpn';
+
 export interface SpeedTestMetrics {
+  mode: SpeedTestMode;
   pingMs: number;
   minPingMs: number;
   jitterMs: number;
@@ -184,6 +189,8 @@ export interface HotshareStatus {
   socks5Port: number;
   authEnabled: boolean;
   viaVpnDns: boolean;
+  viaFullVpnTunnel?: boolean;
+  vpnTunnelMode?: string;
   vpnConnected: boolean;
   stopOnVpnDrop: boolean;
   activeClients: number;
@@ -204,11 +211,11 @@ export interface HotshareConfig {
 }
 
 export type SecurityIndicatorStatus =
-  | 'Protected'
-  | 'Not Protected'
+  | 'Protection active'
+  | 'DNS Shield Only'
+  | 'Protection unavailable'
   | 'Checking'
   | 'Unsupported'
-  | 'Requires Permission'
   | 'Verification Failed';
 
 export interface SecurityIndicator {
@@ -220,6 +227,7 @@ export interface SecurityIndicator {
     | 'killSwitch'
     | 'serverAuth'
     | 'connection'
+    | 'configIntegrity'
     | 'privacyMode';
   label: string;
   status: SecurityIndicatorStatus;
@@ -236,10 +244,14 @@ export interface PrivacyAuditReport {
   activeDns: string;
   strictEncryptedDns: boolean;
   dnsLeakDetected: boolean;
+  dohWorking: boolean;
+  isFullVpnGateway: boolean;
+  tunnelMode: TunnelMode;
   publicIpv4: string | null;
   publicIpv6: string | null;
   ipv6LeakBlocked: boolean;
   killSwitchEngaged: boolean;
+  configIntegrityVerified: boolean;
   zeroLogMode: boolean;
   indicators: SecurityIndicator[];
 }

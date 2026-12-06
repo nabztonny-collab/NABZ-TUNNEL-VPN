@@ -27,6 +27,8 @@ interface UpdateConfigModalProps {
   activePayloads?: NetworkPayload[];
   onUpdateSuccess: (newVersion: string) => void;
   onApplyConfigBundle?: (bundle: ConfigBundlePayload) => void;
+  onRollbackConfig?: () => Promise<boolean> | boolean;
+  hasConfigBackup?: boolean;
   initialManifest?: UpdateManifest | null;
   onManifestUpdated?: (manifest: UpdateManifest, installedCode: number, installedVersion: string) => void;
 }
@@ -76,11 +78,15 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   activePayloads = [],
   onUpdateSuccess,
   onApplyConfigBundle,
+  onRollbackConfig,
+  hasConfigBackup = false,
   initialManifest = null,
   onManifestUpdated,
 }) => {
   const [checking, setChecking] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [awaitingInstallConfirm, setAwaitingInstallConfirm] = useState(false);
   const [apkProgressPct, setApkProgressPct] = useState(0);
   const [apkTransferredBytes, setApkTransferredBytes] = useState(0);
   const [apkTotalBytes, setApkTotalBytes] = useState(0);
@@ -114,9 +120,14 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   }, [initialManifest]);
 
   const refreshInstalledInfo = (): InstalledAppInfo => {
+    let lastBrowserUpdate: string | undefined;
+    try {
+      lastBrowserUpdate = localStorage.getItem('nabz_config_updated_at') || undefined;
+    } catch {}
     let next: InstalledAppInfo = {
       versionName: WEB_DEFAULT_VERSION_NAME,
       versionCode: WEB_DEFAULT_VERSION_CODE,
+      lastConfigUpdatedAt: lastBrowserUpdate,
     };
     try {
       if (typeof bridge?.getInstalledAppVersion === 'function') {
@@ -127,14 +138,56 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           signingCertSha256: parsed.signingCertSha256 ? String(parsed.signingCertSha256) : undefined,
           canInstallPackages: Boolean(parsed.canInstallPackages),
           storedConfigVersion: parsed.storedConfigVersion ? String(parsed.storedConfigVersion) : undefined,
-          lastConfigUpdatedAt: parsed.lastConfigUpdatedAt ? String(parsed.lastConfigUpdatedAt) : undefined,
+          lastConfigUpdatedAt: parsed.lastConfigUpdatedAt
+            ? String(parsed.lastConfigUpdatedAt)
+            : lastBrowserUpdate,
           lastApkUpdatedAt: parsed.lastApkUpdatedAt ? String(parsed.lastApkUpdatedAt) : undefined,
         };
+        setInstalledInfo(next);
+      } else {
         setInstalledInfo(next);
       }
     } catch {}
     return next;
   };
+
+  // Listen for actual Android package installer verification result on Activity resume
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevVerify = (window as any).onApkInstallVerificationResult;
+    (window as any).onApkInstallVerificationResult = (payload: any) => {
+      setAwaitingInstallConfirm(false);
+      refreshInstalledInfo();
+      if (payload?.verified) {
+        setFeedback({
+          type: 'success',
+          text: `Update installed and verified: v${payload.installedVersion || ''}.`,
+        });
+      } else if (payload?.cancelled) {
+        setFeedback({
+          type: 'warn',
+          text: 'Android installation did not complete. Tap UPDATE NOW to resume.',
+        });
+      }
+    };
+    const onFocus = () => {
+      if (awaitingInstallConfirm) {
+        const latest = refreshInstalledInfo();
+        if (manifest && latest.versionCode >= manifest.latestVersionCode) {
+          setAwaitingInstallConfirm(false);
+          setFeedback({
+            type: 'success',
+            text: `Update installed and verified: v${latest.versionName}.`,
+          });
+        }
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      (window as any).onApkInstallVerificationResult = prevVerify;
+    };
+  }, [isOpen, awaitingInstallConfirm, manifest]);
 
   const handleSearchUpdate = async (overrideOrigin?: string) => {
     setChecking(true);
@@ -253,8 +306,14 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
 
   if (!isOpen) return null;
 
-  const hasApkUpdate = Boolean(
-    manifest && manifest.latestVersionCode > (installedInfo.versionCode || WEB_DEFAULT_VERSION_CODE)
+  const currentCode = installedInfo.versionCode || WEB_DEFAULT_VERSION_CODE;
+  const hasApkUpdate = Boolean(manifest && manifest.latestVersionCode > currentCode);
+  const isMandatoryApkUpdate = Boolean(
+    hasApkUpdate &&
+      manifest &&
+      (manifest.mandatory ||
+        (typeof manifest.minSupportedVersionCode === 'number' &&
+          currentCode < manifest.minSupportedVersionCode))
   );
   const hasVersionConfigUpdate = Boolean(
     manifest && compareVersions(manifest.configVersion, currentVersion) > 0
@@ -266,6 +325,37 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   );
   const hasConfigUpdate = Boolean(hasVersionConfigUpdate || hasBundleDiff);
   const hasUpdateFound = Boolean(hasApkUpdate || hasConfigUpdate);
+  const releaseNotes = Array.isArray(manifest?.releaseNotes)
+    ? manifest.releaseNotes.filter((line) => typeof line === 'string' && line.trim().length > 0)
+    : [];
+
+  const handleRollback = async () => {
+    if (!onRollbackConfig && typeof bridge?.rollbackConfig !== 'function') return;
+    setRollingBack(true);
+    setFeedback(null);
+    try {
+      const ok = onRollbackConfig ? await onRollbackConfig() : false;
+      refreshInstalledInfo();
+      if (ok) {
+        setFeedback({
+          type: 'success',
+          text: 'Rolled back to previous verified configuration snapshot.',
+        });
+      } else {
+        setFeedback({
+          type: 'warn',
+          text: 'No previous configuration snapshot is available to restore.',
+        });
+      }
+    } catch (e: any) {
+      setFeedback({
+        type: 'error',
+        text: e?.message || 'Rollback failed.',
+      });
+    } finally {
+      setRollingBack(false);
+    }
+  };
 
   const handleUpdateNow = async () => {
     if (!manifest) return;
@@ -277,7 +367,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     setApkTotalBytes(manifest.apkSizeBytes || 0);
 
     try {
-      // 1. Automatically apply verified configuration update if newer config exists
+      // 1. Apply verified configuration update if newer config exists
       if (hasConfigUpdate) {
         if (isNativeApk && typeof bridge?.downloadAndApplyConfig === 'function') {
           const result = await new Promise<any>((resolve, reject) => {
@@ -301,19 +391,25 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           if (!verified.ok) throw new Error(verified.error);
           onApplyConfigBundle?.(verified.bundle);
           onUpdateSuccess(verified.bundle.version);
+          refreshInstalledInfo();
         } else if (manifest.configBundle) {
           const verified = await validateConfigBundleBrowser(manifest.configBundle);
           if (!verified.ok) throw new Error(verified.error);
           try {
+            const currentRaw = localStorage.getItem('nabz_active_config_v1');
+            if (currentRaw) {
+              localStorage.setItem('nabz_backup_config_v1', currentRaw);
+            }
             localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
             localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
           } catch {}
           onApplyConfigBundle?.(verified.bundle);
           onUpdateSuccess(verified.bundle.version);
+          refreshInstalledInfo();
         }
       }
 
-      // 2. Automatically download, verify SHA-256 + signing cert, and launch Android installer if APK update exists
+      // 2. Download, verify SHA-256 + signing cert + package ID, and launch Android installer if APK update exists
       if (hasApkUpdate) {
         if (isNativeApk && typeof bridge?.downloadAndInstallApk === 'function') {
           const apkPath = manifest.apkUrl || '/updates/latest.apk';
@@ -353,16 +449,17 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
             setFeedback({
               type: 'warn',
               needsInstallPerm: true,
-              text: 'Update verified! Enable "Allow from this source" in Settings, then tap UPDATE NOW to finish installing.',
+              text: 'APK verified! Enable "Allow from this source" in Settings, then tap UPDATE NOW to finish installing.',
             });
             return;
           }
 
           setApkProgressPct(100);
+          setAwaitingInstallConfirm(true);
           refreshInstalledInfo();
           setFeedback({
-            type: 'success',
-            text: 'Update verified and installer launched.',
+            type: 'warn',
+            text: 'APK signature & SHA-256 verified. Confirm the Android "Install" prompt to complete the update.',
           });
           return;
         }
@@ -375,20 +472,20 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         document.body.removeChild(link);
         setApkProgressPct(100);
         setFeedback({
-          type: 'success',
-          text: 'Downloading update...',
+          type: 'warn',
+          text: 'APK installer download started in your browser. Open the downloaded file on Android to complete installation.',
         });
         return;
       }
 
       setFeedback({
         type: 'success',
-        text: 'Updated successfully.',
+        text: `Configuration updated and verified (v${manifest.configVersion}).`,
       });
     } catch (err: any) {
       setFeedback({
         type: 'error',
-        text: err?.message || 'Update installation failed; previous files preserved.',
+        text: err?.message || 'Update failed; previous configuration and app preserved.',
       });
     } finally {
       setUpdatingNow(false);
@@ -403,10 +500,14 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
 
   const updateStatusLabel = checking
     ? 'Checking...'
-    : hasUpdateFound
-    ? 'Update Available'
+    : updatingNow
+    ? 'Downloading update'
     : feedback?.type === 'error'
-    ? 'Unavailable'
+    ? 'Update failed'
+    : hasUpdateFound
+    ? isMandatoryApkUpdate
+      ? 'Mandatory Update'
+      : 'Update available'
     : 'Up to date';
 
   return (
@@ -425,14 +526,18 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
 
         {/* Top Royal Blue Header */}
         <header className="bg-gradient-to-r from-[#042474] via-[#0a3ea6] to-[#042474] text-white px-3.5 py-3 flex items-center justify-between shadow-md relative z-20 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Back"
-            className="p-1.5 rounded-lg hover:bg-white/10 active:scale-95 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-6 h-6 text-white" />
-          </button>
+          {!isMandatoryApkUpdate ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back"
+              className="p-1.5 rounded-lg hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-6 h-6 text-white" />
+            </button>
+          ) : (
+            <div className="w-9" aria-hidden="true" />
+          )}
 
           <h2 className="text-lg font-extrabold tracking-wide uppercase">NABZ TUNNEL VPN</h2>
 
@@ -487,28 +592,55 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   <span className="text-[11px] font-semibold text-[#33497a] block leading-tight">
                     Update Status
                   </span>
-                  <span className="text-base font-black text-[#0b1f51]">
+                  <span className="text-sm font-black text-[#0b1f51]">
                     {updateStatusLabel}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* CONDITIONAL: ONLY show Update Available without changelog details */}
+            {/* Release details & Update Available card */}
             {hasUpdateFound && manifest ? (
               <div className="w-full space-y-3 pt-0.5">
-                <div className="w-full rounded-2xl bg-white border-2 border-[#7eb2ff] shadow-md overflow-hidden">
-                  <div className="bg-gradient-to-r from-[#0073e6] via-[#0250bf] to-[#043696] text-white px-4 py-3 flex items-center justify-center gap-2">
-                    <Megaphone className="w-5 h-5 text-white -rotate-12" />
-                    <span className="text-base font-extrabold tracking-wide">
-                      Update Available
-                    </span>
+                <div className="w-full rounded-2xl bg-white border-2 border-[#7eb2ff] shadow-md overflow-hidden text-left">
+                  <div className="bg-gradient-to-r from-[#0073e6] via-[#0250bf] to-[#043696] text-white px-4 py-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Megaphone className="w-5 h-5 text-white -rotate-12 shrink-0" />
+                      <span className="text-sm font-extrabold tracking-wide">
+                        {hasApkUpdate
+                          ? `Update v${manifest.latestVersion} Available`
+                          : `Config v${manifest.configVersion} Available`}
+                      </span>
+                    </div>
+                    {isMandatoryApkUpdate && (
+                      <span className="px-2 py-0.5 rounded bg-rose-500 text-white text-[10px] font-black uppercase">
+                        Required
+                      </span>
+                    )}
                   </div>
+
+                  {releaseNotes.length > 0 && (
+                    <div className="px-3.5 py-2.5 text-xs text-slate-700 space-y-1 border-b border-slate-100">
+                      <div className="font-extrabold text-[#0b1f51] text-[11px] uppercase tracking-wide">
+                        Release Notes
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {releaseNotes.slice(0, 5).map((note, idx) => (
+                          <li key={idx}>{note}</li>
+                        ))}
+                      </ul>
+                      {hasApkUpdate && manifest.apkSizeBytes > 0 && (
+                        <div className="text-[11px] text-slate-500 pt-0.5 font-mono">
+                          Package size: {formatBytes(manifest.apkSizeBytes)} &bull; SHA-256 verified
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {updatingNow && hasApkUpdate && (
                     <div className="p-3.5 space-y-1">
                       <div className="flex justify-between text-[11px] font-mono text-slate-600">
-                        <span>Updating...</span>
+                        <span>Downloading update...</span>
                         <span>
                           {apkProgressPct}% ({formatBytes(apkTransferredBytes)}
                           {apkTotalBytes > 0 ? ` / ${formatBytes(apkTotalBytes)}` : ''})
@@ -548,6 +680,28 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                         <span>Allow Package Installer Permission</span>
                       </button>
                     )}
+                    {feedback.type === 'error' && hasApkUpdate && manifest && (
+                      typeof bridge?.openExternalDownload === 'function' ? (
+                        <button
+                          type="button"
+                          onClick={() => bridge.openExternalDownload('apk')}
+                          className="w-full py-1.5 px-3 rounded-lg bg-[#0450c8] hover:bg-[#003a9e] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download Installer in Browser</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={joinUpdateUrl(resolveRemoteOrigin(), manifest.apkUrl || '/updates/latest.apk')}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-1.5 px-3 rounded-lg bg-[#0450c8] hover:bg-[#003a9e] text-white font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download Installer in Browser</span>
+                        </a>
+                      )
+                    )}
                   </div>
                 )}
 
@@ -561,7 +715,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   <span>
                     {updatingNow
                       ? hasApkUpdate && apkProgressPct > 0
-                        ? `INSTALLING UPDATE (${apkProgressPct}%)`
+                        ? `DOWNLOADING (${apkProgressPct}%)`
                         : 'DOWNLOADING UPDATE...'
                       : 'UPDATE NOW'}
                   </span>
@@ -580,6 +734,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                       <AlertCircle className="w-4 h-4 shrink-0" />
                       <span>{feedback.text}</span>
                     </div>
+                  ) : feedback?.type === 'warn' ? (
+                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-amber-800">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{feedback.text}</span>
+                    </div>
                   ) : (
                     <div className="flex flex-col items-center gap-1">
                       <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#067a32]">
@@ -587,7 +746,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                         <span>You are up to date</span>
                       </div>
                       <p className="text-xs text-slate-500">
-                        {feedback?.type === 'success' ? feedback.text : 'No updates pending.'}
+                        {feedback?.type === 'success'
+                          ? feedback.text
+                          : installedInfo.lastConfigUpdatedAt
+                          ? `Config verified: ${new Date(installedInfo.lastConfigUpdatedAt).toLocaleDateString()}`
+                          : 'No updates pending.'}
                       </p>
                     </div>
                   )}
@@ -603,6 +766,17 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   <span>{checking ? 'SEARCHING FOR UPDATES...' : 'SEARCH FOR UPDATES'}</span>
                 </button>
               </div>
+            )}
+
+            {(hasConfigBackup || typeof bridge?.rollbackConfig === 'function') && (
+              <button
+                type="button"
+                onClick={handleRollback}
+                disabled={rollingBack || updatingNow || checking}
+                className="text-xs font-bold text-[#0c3592] hover:underline disabled:opacity-50 cursor-pointer pt-1"
+              >
+                {rollingBack ? 'Restoring Previous Config...' : 'Restore Previous Verified Configuration'}
+              </button>
             )}
           </div>
 

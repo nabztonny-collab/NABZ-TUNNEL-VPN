@@ -19,6 +19,7 @@ import {
 import {
   LEGACY_CARRIER_AUDIT_ENTRIES,
   NETWORK_PAYLOADS_DATA,
+  REGIONAL_GATEWAY_SLOTS,
   SERVERS_DATA,
 } from '../src/data/vpnData';
 import { generateAppleMobileConfig } from '../src/utils/appleProfileGenerator';
@@ -229,6 +230,20 @@ describe('Security, SSRF & Network Utilities', () => {
       assert.equal(ovpn.server.port, 1194);
     }
 
+    const dupBundle = buildVerifiedConfigBundle(
+      '10.0.21',
+      [...SERVERS_DATA, SERVERS_DATA[1]],
+      NETWORK_PAYLOADS_DATA
+    );
+    assert.equal(validateConfigBundle(dupBundle).ok, false);
+
+    const unsupportedProtoBundle = buildVerifiedConfigBundle(
+      '10.0.21',
+      SERVERS_DATA.map((s, idx) => (idx === 1 ? { ...s, tunnelMode: 'wireguard' as any } : s)),
+      NETWORK_PAYLOADS_DATA
+    );
+    assert.equal(validateConfigBundle(unsupportedProtoBundle).ok, false);
+
     const hy2 = parseTunnelUriToServer('hy2://secret-pass@1.1.1.2:443?sni=security.cloudflare-dns.com#Hysteria-MD');
     assert.equal(hy2.ok, true);
     if (hy2.ok) {
@@ -236,8 +251,27 @@ describe('Security, SSRF & Network Utilities', () => {
       assert.equal(hy2.server.category, 'hysteria-tunnel');
       assert.equal(hy2.server.youtubeAdFreeRegion, true);
     }
-    const embeddedHysteria = SERVERS_DATA.filter((s) => s.category === 'hysteria-tunnel');
-    assert.ok(embeddedHysteria.length >= 12);
+
+    assert.ok(SERVERS_DATA.length >= 18);
+    assert.ok(SERVERS_DATA.every((s) => s.category === 'dns-shield' && s.isFullVpnGateway === false));
+    assert.ok(SERVERS_DATA.filter((s) => s.iconKind === 'nabz').length >= 3);
+    const distinctFlags = new Set(SERVERS_DATA.filter((s) => s.iconKind === 'flag').map((s) => s.countryCode));
+    assert.ok(distinctFlags.size >= 10);
+
+    const verifiedAdBlockIps = new Set([
+      '94.140.14.14',
+      '94.140.15.15',
+      '94.140.14.15',
+      '76.76.2.2',
+      '76.76.10.2',
+      '194.242.2.3',
+    ]);
+    const adBlockServers = SERVERS_DATA.filter((s) => s.adBlockEnabled);
+    assert.ok(adBlockServers.length >= 5);
+    assert.ok(adBlockServers.every((s) => verifiedAdBlockIps.has(s.ip)));
+
+    assert.equal(REGIONAL_GATEWAY_SLOTS.length, 5);
+    assert.ok(REGIONAL_GATEWAY_SLOTS.every((g) => g.isFullVpnGateway === true && g.provisioned === false));
 
     const xcprivacyPath = path.join(process.cwd(), 'public', 'PrivacyInfo.xcprivacy');
     const storeCompliancePath = path.join(process.cwd(), 'public', 'store-compliance.json');
@@ -351,6 +385,8 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     assert.equal(manifest.latestVersion, '10.0.21');
     assert.equal(manifest.latestVersionCode, 190083);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
+    assert.equal(typeof manifest.mandatory, 'boolean');
+    assert.ok(Array.isArray(manifest.releaseNotes) && manifest.releaseNotes.length >= 3);
     assert.equal(validateConfigBundle(manifest.configBundle).ok, true);
 
     const legacyManifestRes = await fetch(`${baseUrl}/api/updates/manifest`);
@@ -364,13 +400,22 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     assert.equal(typeof audit.tlsProtocol, 'string');
     assert.equal(typeof audit.cipherSuite, 'string');
 
-    // 11. Custom tunnel probe rejects SSRF targets cleanly
+    // 11. Custom tunnel probe rejects SSRF targets cleanly & unprovisioned gateways return 400
     const probeSsrf = await fetch(`${baseUrl}/api/nodes/probe-target`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ host: '169.254.169.254', port: 443, tunnelMode: 'vless-ws-tls' }),
     });
     assert.equal(probeSsrf.status, 400);
+
+    const unprovGw = await fetch(`${baseUrl}/api/tunnel/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId: 'gw-uganda-east-africa' }),
+    });
+    assert.equal(unprovGw.status, 400);
+    const unprovJson = await unprovGw.json();
+    assert.equal(unprovJson.classification, 'UNPROVISIONED_GATEWAY');
 
     // 12. OpenVPN relay directory responds with structured relay array
     const ovpnRes = await fetch(`${baseUrl}/api/relays/openvpn`);
@@ -403,6 +448,8 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     assert.equal(autoConnJson.session.logicalNodeId, 'auto-select');
     assert.equal(typeof autoConnJson.session.nodeId, 'string');
     assert.notEqual(autoConnJson.session.nodeId, 'auto-select');
+    assert.equal(autoConnJson.session.isFullVpnGateway, false);
+    assert.equal(autoConnJson.session.nodeIp, 'Encrypted DNS Shield (Direct Device IP)');
 
     // 13. Rate limiter blocks burst with 429 + Retry-After
     let hit429 = false;

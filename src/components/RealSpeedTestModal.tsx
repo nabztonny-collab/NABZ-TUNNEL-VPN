@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Wifi,
 } from 'lucide-react';
-import type { SpeedTestMetrics } from '../types/vpn';
+import type { SpeedTestMetrics, SpeedTestMode } from '../types/vpn';
 
 interface RealSpeedTestModalProps {
   isOpen: boolean;
@@ -55,6 +55,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
   vpnConnected = false,
   vpnProtocol = 'NABZ Secure Tunnel',
 }) => {
+  const [testMode, setTestMode] = useState<SpeedTestMode>(vpnConnected ? 'vpn' : 'normal');
   const [isRunning, setIsRunning] = useState(false);
   const [phaseLabel, setPhaseLabel] = useState<string>('Idle');
   const [progress, setProgress] = useState(0);
@@ -83,19 +84,29 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
   };
 
   useEffect(() => {
+    if (isOpen && !isRunning) {
+      setTestMode(vpnConnected ? 'vpn' : 'normal');
+      setErrorMsg(null);
+    }
     if (!isOpen && isRunning) {
       cancelRunningTest();
     }
-  }, [isOpen]);
+  }, [isOpen, vpnConnected]);
 
   if (!isOpen) return null;
 
   const runTest = async () => {
     if (runningLockRef.current || isRunning) return;
+
+    if (testMode === 'vpn' && !vpnConnected) {
+      setErrorMsg('VPN is currently disconnected. Connect NABZ TUNNEL VPN first or switch to Normal Internet mode.');
+      return;
+    }
+
     runningLockRef.current = true;
     setIsRunning(true);
     setProgress(4);
-    setPhaseLabel('Probing latency & jitter...');
+    setPhaseLabel(testMode === 'vpn' ? 'Probing VPN-routed latency...' : 'Probing direct internet latency...');
     setLiveDownMbps(null);
     setLiveUpMbps(null);
     setLivePingMs(null);
@@ -112,12 +123,12 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         (window as any).onNativeSpeedTestProgress = (phase: string, pct: number, mbps: number) => {
           setProgress(Math.max(0, Math.min(100, Number(pct) || 0)));
           if (phase === 'ping') {
-            setPhaseLabel('Measuring multi-sample RTT & jitter...');
+            setPhaseLabel('Measuring real RTT, jitter & packet loss...');
           } else if (phase === 'download') {
-            setPhaseLabel('Streaming active download...');
+            setPhaseLabel('Downloading test payload...');
             if (mbps > 0) setLiveDownMbps(Number(mbps.toFixed(2)));
           } else if (phase === 'upload') {
-            setPhaseLabel('Streaming active upload...');
+            setPhaseLabel('Uploading test payload...');
             if (mbps > 0) setLiveUpMbps(Number(mbps.toFixed(2)));
           }
         };
@@ -141,7 +152,8 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
             JSON.stringify({
               serverIp,
               serverPort,
-              serverName: activeNodeName,
+              serverName: testMode === 'vpn' ? activeNodeName : 'Direct ISP Network',
+              testMode,
             })
           );
         });
@@ -150,21 +162,29 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
           throw new Error(nativeResult?.error || 'Speed test could not complete');
         }
 
+        const rxTotal = Number(nativeResult.bytesTransferred || 0);
+        const dlMbps = Number(nativeResult.downloadMbps);
+        const upMbps = Number(nativeResult.uploadMbps);
+        if (!Number.isFinite(dlMbps) || dlMbps <= 0 || !Number.isFinite(upMbps) || upMbps <= 0 || rxTotal <= 0) {
+          throw new Error('Speed test failed to record valid transfer throughput.');
+        }
+
         const outMetrics: SpeedTestMetrics = {
+          mode: (nativeResult.mode === 'vpn' ? 'vpn' : testMode) as SpeedTestMode,
           pingMs: Number(nativeResult.pingMs),
           minPingMs: Number(nativeResult.minPingMs),
           jitterMs: Number(nativeResult.jitterMs),
           packetLossPct: Number(nativeResult.packetLossPct),
-          downloadMbps: Number(nativeResult.downloadMbps),
-          uploadMbps: Number(nativeResult.uploadMbps),
+          downloadMbps: dlMbps,
+          uploadMbps: upMbps,
           durationSec: Number(nativeResult.durationSec),
-          serverName: String(nativeResult.serverName || activeNodeName),
-          vpnConnected: Boolean(nativeResult.vpnConnected),
+          serverName: String(nativeResult.serverName || (testMode === 'vpn' ? activeNodeName : 'Direct ISP Network')),
+          vpnConnected: testMode === 'vpn' && Boolean(nativeResult.vpnConnected),
           vpnProtocol: String(nativeResult.vpnProtocol || vpnProtocol),
           vpnLatencyMs: typeof nativeResult.vpnLatencyMs === 'number' ? nativeResult.vpnLatencyMs : null,
           externalLatencyMs:
             typeof nativeResult.externalLatencyMs === 'number' ? nativeResult.externalLatencyMs : null,
-          bytesTransferred: Number(nativeResult.bytesTransferred || 0),
+          bytesTransferred: rxTotal,
           testedAt: new Date().toLocaleTimeString(),
         };
         setLivePingMs(outMetrics.pingMs);
@@ -180,29 +200,31 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
       const samples: number[] = [];
       let failedSamples = 0;
 
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 4; i++) {
         if (ctrl.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
         let gotSample = false;
-        try {
-          const pingRes = await fetch('/api/nodes/ping', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nodeId: targetNode }),
-            signal: ctrl.signal,
-          });
-          const pingData = await pingRes.json().catch(() => ({}));
-          if (pingRes.ok && typeof pingData.ping === 'number') {
-            samples.push(Math.max(1, Math.round(pingData.ping)));
-            gotSample = true;
+        if (testMode === 'vpn') {
+          try {
+            const pingRes = await fetch('/api/nodes/ping', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ nodeId: targetNode }),
+              signal: ctrl.signal,
+            });
+            const pingData = await pingRes.json().catch(() => ({}));
+            if (pingRes.ok && typeof pingData.ping === 'number') {
+              samples.push(Math.max(1, Math.round(pingData.ping)));
+              gotSample = true;
+            }
+          } catch (err: any) {
+            if (err?.name === 'AbortError') throw err;
           }
-        } catch (err: any) {
-          if (err?.name === 'AbortError') throw err;
         }
 
         if (!gotSample) {
           try {
             const t0 = performance.now();
-            const hRes = await fetch('/health', { cache: 'no-store', signal: ctrl.signal });
+            const hRes = await fetch(`/health?t=${Date.now()}`, { cache: 'no-store', signal: ctrl.signal });
             if (hRes.ok) {
               samples.push(Math.max(1, Math.round(performance.now() - t0)));
               gotSample = true;
@@ -213,7 +235,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         }
 
         if (!gotSample) failedSamples++;
-        setProgress(8 + (i + 1) * 6);
+        setProgress(6 + (i + 1) * 5);
       }
 
       if (samples.length === 0) {
@@ -227,7 +249,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         jitterSum += Math.abs(samples[i] - samples[i - 1]);
       }
       const jitterMs = samples.length > 1 ? Math.round(jitterSum / (samples.length - 1)) : 0;
-      const packetLossPct = Math.round((failedSamples / 3) * 100);
+      const packetLossPct = Math.round((failedSamples / 4) * 100);
       setLivePingMs(avgPing);
 
       let externalLatencyMs: number | null = null;
@@ -241,8 +263,8 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         if (err?.name === 'AbortError') throw err;
       }
 
-      setPhaseLabel('Streaming multi-stream download...');
-      const sessionQuery = sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
+      setPhaseLabel('Downloading test payload...');
+      const sessionQuery = testMode === 'vpn' && sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : '';
       const chunkBytes = 1572864; // 1.5 MB x 3 parallel streams = 4.5 MB
       const streamCount = 3;
       const totalExpectedDl = chunkBytes * streamCount;
@@ -275,18 +297,22 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         })
       );
 
+      if (dlBytes <= 0) {
+        throw new Error('Download stream returned 0 bytes.');
+      }
+
       const dlElapsedSec = Math.max((performance.now() - dlStart) / 1000, 0.02);
       const downloadMbps = parseFloat(((dlBytes * 8) / dlElapsedSec / (1024 * 1024)).toFixed(2));
       setLiveDownMbps(downloadMbps);
       setProgress(65);
 
-      setPhaseLabel('Streaming multi-stream upload...');
+      setPhaseLabel('Uploading test payload...');
       const uploadPayload = new Uint8Array(1048576); // 1 MB x 2 parallel streams = 2 MB
       for (let i = 0; i < uploadPayload.length; i += 4096) {
         uploadPayload[i] = (i >> 8) & 0xff;
       }
       const upStart = performance.now();
-      const upQuery = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+      const upQuery = testMode === 'vpn' && sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
       let upBytes = 0;
       await Promise.all(
         [0, 1].map(async () => {
@@ -298,15 +324,25 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
           });
           if (!upRes.ok) throw new Error(`Upload failed (HTTP ${upRes.status})`);
           const upData = await upRes.json();
-          upBytes += Number(upData.receivedBytes) || uploadPayload.byteLength;
+          const confirmed = Number(upData.receivedBytes);
+          if (!Number.isFinite(confirmed) || confirmed <= 0) {
+            throw new Error('Upload endpoint did not acknowledge received bytes.');
+          }
+          upBytes += confirmed;
         })
       );
+
+      if (upBytes <= 0) {
+        throw new Error('Upload stream transferred 0 bytes.');
+      }
+
       const upElapsedSec = Math.max((performance.now() - upStart) / 1000, 0.02);
       const uploadMbps = parseFloat(((upBytes * 8) / upElapsedSec / (1024 * 1024)).toFixed(2));
       setLiveUpMbps(uploadMbps);
 
       const durationSec = parseFloat(Math.max((performance.now() - testStartMs) / 1000, 0.1).toFixed(1));
       setMetrics({
+        mode: testMode,
         pingMs: avgPing,
         minPingMs: minPing,
         jitterMs,
@@ -314,10 +350,10 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         downloadMbps,
         uploadMbps,
         durationSec,
-        serverName: activeNodeName,
-        vpnConnected,
+        serverName: testMode === 'vpn' ? activeNodeName : 'Normal Internet Connection',
+        vpnConnected: testMode === 'vpn' && vpnConnected,
         vpnProtocol,
-        vpnLatencyMs: avgPing,
+        vpnLatencyMs: testMode === 'vpn' ? avgPing : null,
         externalLatencyMs,
         bytesTransferred: dlBytes + upBytes,
         testedAt: new Date().toLocaleTimeString(),
@@ -347,7 +383,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-sm tracking-tight">Live Speed Test</h3>
-              <p className="text-[11px] text-slate-400">Active ping, jitter &amp; real download/upload throughput</p>
+              <p className="text-[11px] text-slate-400">Real ping, jitter, loss &amp; transfer speed</p>
             </div>
           </div>
           <button
@@ -363,20 +399,68 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
         </div>
 
         <div className="p-5">
+          {/* Separate Testing Modes Selector */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 mb-3">
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => {
+                setTestMode('normal');
+                setErrorMsg(null);
+              }}
+              className={`py-2 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                testMode === 'normal'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              <Wifi className="w-3.5 h-3.5" />
+              <span>Normal Internet</span>
+            </button>
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => {
+                setTestMode('vpn');
+                setErrorMsg(null);
+              }}
+              className={`py-2 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                testMode === 'vpn'
+                  ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>VPN-Connected</span>
+            </button>
+          </div>
+
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 mb-4">
             <div className="min-w-0">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-semibold">Active Server</span>
-              <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">{activeNodeName}</span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider block font-semibold">
+                {testMode === 'vpn' ? 'Active VPN Route' : 'Connection Mode'}
+              </span>
+              <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">
+                {testMode === 'vpn' ? activeNodeName : 'Direct Physical Network'}
+              </span>
             </div>
             <span
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${
-                vpnConnected
+                testMode === 'vpn' && vpnConnected
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                  : testMode === 'vpn'
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                  : 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30'
               }`}
             >
-              {vpnConnected ? <ShieldCheck className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
-              <span>{vpnConnected ? 'Via VPN Route' : 'Normal Network'}</span>
+              {testMode === 'vpn' ? <ShieldCheck className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
+              <span>
+                {testMode === 'vpn'
+                  ? vpnConnected
+                    ? 'VPN Active'
+                    : 'VPN Off'
+                  : 'Direct ISP'}
+              </span>
             </span>
           </div>
 
@@ -419,7 +503,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
               </span>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Loss</span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Packet Loss</span>
               <span className="font-mono tabular-nums font-bold text-xs text-amber-700 dark:text-amber-300">
                 {metrics ? `${metrics.packetLossPct}%` : '--'}
               </span>
@@ -429,16 +513,15 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
           {metrics && (
             <div className="mb-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1 text-slate-600 dark:text-slate-300">
               <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Duration &amp; Volume:</span>
+                <span className="text-slate-500 dark:text-slate-400">Mode &amp; Duration:</span>
                 <span className="font-mono tabular-nums">
-                  {metrics.durationSec}s &bull; {(metrics.bytesTransferred / (1024 * 1024)).toFixed(2)} MB
+                  {metrics.mode === 'vpn' ? 'VPN-Connected' : 'Normal Internet'} &bull; {metrics.durationSec}s
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-slate-400">VPN vs External RTT:</span>
+                <span className="text-slate-500 dark:text-slate-400">Data Measured:</span>
                 <span className="font-mono tabular-nums">
-                  {metrics.vpnLatencyMs !== null ? `${metrics.vpnLatencyMs} ms` : '--'} vs{' '}
-                  {metrics.externalLatencyMs !== null ? `${metrics.externalLatencyMs} ms` : '--'}
+                  {(metrics.bytesTransferred / (1024 * 1024)).toFixed(2)} MB
                 </span>
               </div>
             </div>
@@ -480,7 +563,7 @@ export const RealSpeedTestModal: React.FC<RealSpeedTestModalProps> = ({
               ) : (
                 <>
                   <Play className="w-4 h-4 fill-current" />
-                  <span>{metrics ? 'Run Speed Test Again' : 'Start Real Speed Test'}</span>
+                  <span>{metrics ? 'Run Speed Test Again' : 'Start Speed Test'}</span>
                 </>
               )}
             </button>

@@ -888,8 +888,14 @@ class MainActivity : Activity() {
             }
             if (EXPECTED_SIGNING_CERT_SHA256.length == 64) {
                 val ownSha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                    @Suppress("DEPRECATION")
+                    val pkgInfo = packageManager.getPackageInfo(
+                        packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                    )
                     val sigs = pkgInfo.signingInfo?.apkContentsSigners
+                        ?: pkgInfo.signingInfo?.signingCertificateHistory
+                        ?: @Suppress("DEPRECATION") pkgInfo.signatures
                     if (sigs != null && sigs.isNotEmpty()) {
                         val md = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
                         md.joinToString("") { "%02x".format(Locale.US, it) }
@@ -1160,6 +1166,8 @@ class MainActivity : Activity() {
                 put("serverVerified", NabzVpnService.liveServerVerified)
                 put("killSwitchEnabled", NabzVpnService.liveKillSwitchEnabled)
                 put("zeroLogMode", NabzVpnService.liveZeroLogMode)
+                put("adBlockEnabled", NabzVpnService.liveAdBlockEnabled)
+                put("adsBlockedCount", NabzVpnService.liveAdsBlockedCount)
                 put("connectedSinceMs", NabzVpnService.liveConnectedSinceMs)
                 put("pingMs", NabzVpnService.livePingMs)
                 put("rxTotal", NabzVpnService.liveRxTotal)
@@ -1646,9 +1654,19 @@ class MainActivity : Activity() {
         private fun getOwnSigningCertSha256(): String {
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                    val sigs = pkgInfo.signingInfo?.apkContentsSigners
-                    if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else ""
+                    @Suppress("DEPRECATION")
+                    val pkgInfo = packageManager.getPackageInfo(
+                        packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                    )
+                    val pSigs = pkgInfo.signingInfo?.apkContentsSigners
+                        ?: pkgInfo.signingInfo?.signingCertificateHistory
+                    if (pSigs != null && pSigs.isNotEmpty()) {
+                        return sha256Hex(pSigs[0].toByteArray())
+                    }
+                    @Suppress("DEPRECATION")
+                    val legacySigs = pkgInfo.signatures
+                    if (legacySigs != null && legacySigs.isNotEmpty()) sha256Hex(legacySigs[0].toByteArray()) else ""
                 } else {
                     @Suppress("DEPRECATION")
                     val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
@@ -1662,18 +1680,48 @@ class MainActivity : Activity() {
         }
 
         private fun getArchiveSigningCertSha256(apkPath: String): String {
-            return try {
+            try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
-                    val sigs = pkgInfo?.signingInfo?.apkContentsSigners
-                    if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else ""
+                    @Suppress("DEPRECATION")
+                    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                    val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, flags)
+                    val pSigs = pkgInfo?.signingInfo?.apkContentsSigners
+                        ?: pkgInfo?.signingInfo?.signingCertificateHistory
+                    if (pSigs != null && pSigs.isNotEmpty()) {
+                        return sha256Hex(pSigs[0].toByteArray())
+                    }
+                    @Suppress("DEPRECATION")
+                    val legacySigs = pkgInfo?.signatures
+                    if (legacySigs != null && legacySigs.isNotEmpty()) {
+                        return sha256Hex(legacySigs[0].toByteArray())
+                    }
                 } else {
                     @Suppress("DEPRECATION")
                     val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
                     @Suppress("DEPRECATION")
                     val sigs = pkgInfo?.signatures
-                    if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else ""
+                    if (sigs != null && sigs.isNotEmpty()) {
+                        return sha256Hex(sigs[0].toByteArray())
+                    }
                 }
+            } catch (_: Exception) {
+            }
+            return try {
+                java.util.jar.JarFile(apkPath, true).use { jf ->
+                    val entry = jf.getJarEntry("AndroidManifest.xml") ?: jf.getJarEntry("classes.dex")
+                    if (entry != null) {
+                        jf.getInputStream(entry).use { input ->
+                            val buf = ByteArray(4096)
+                            while (input.read(buf) > 0) {
+                            }
+                        }
+                        val certs = entry.certificates
+                        if (certs != null && certs.isNotEmpty()) {
+                            return sha256Hex(certs[0].encoded)
+                        }
+                    }
+                }
+                ""
             } catch (_: Exception) {
                 ""
             }
@@ -1750,6 +1798,17 @@ class MainActivity : Activity() {
             }
         }
 
+        private val allowedTunnelModes = setOf(
+            "dns-shield",
+            "hysteria-http",
+            "hysteria2",
+            "socks5",
+            "http-connect",
+            "vless-ws-tls",
+            "vless-tls",
+            "trojan-tls"
+        )
+
         private fun validateRemoteConfigBundle(bundle: JSONObject): String? {
             val ver = bundle.optString("version", "").trim()
             val issuedAt = bundle.optString("issuedAt", "").trim()
@@ -1773,6 +1832,7 @@ class MainActivity : Activity() {
             canonicalParts.add(ver)
             canonicalParts.add(issuedAt)
 
+            val seenServerIds = HashSet<String>()
             for (i in 0 until servers.length()) {
                 val srv = servers.optJSONObject(i) ?: return "Malformed server object"
                 val id = srv.optString("id", "").trim()
@@ -1780,8 +1840,15 @@ class MainActivity : Activity() {
                 val port = srv.optInt("port", -1)
                 val ip = srv.optString("ip", "").trim()
                 val provisioned = srv.optBoolean("provisioned", false)
+                val tMode = srv.optString("tunnelMode", "").trim()
                 if (id.isEmpty() || name.isEmpty() || port !in 1..65535) {
                     return "Invalid server entry attributes"
+                }
+                if (!seenServerIds.add(id)) {
+                    return "Duplicate server ID detected in bundle: $id"
+                }
+                if (tMode.isNotEmpty() && !allowedTunnelModes.contains(tMode)) {
+                    return "Unsupported tunnel protocol '$tMode' in server $id"
                 }
                 if (provisioned && !isValidPublicHostOrIp(ip)) {
                     return "Blocked private or invalid public endpoint in server $id"
@@ -1794,6 +1861,8 @@ class MainActivity : Activity() {
                 val sProv = if (provisioned) 1 else 0
                 canonicalParts.add("S:$id|$name|$ip|$port|$sDns|$sSecDns|$sHost|$sDohPath|$sProv|$sSup")
             }
+
+            val seenPayloadIds = HashSet<String>()
             for (i in 0 until payloads.length()) {
                 val pld = payloads.optJSONObject(i) ?: return "Malformed profile object"
                 val id = pld.optString("id", "").trim()
@@ -1801,6 +1870,9 @@ class MainActivity : Activity() {
                 val port = pld.optInt("recommendedPort", -1)
                 if (id.isEmpty() || name.isEmpty() || port !in 1..65535) {
                     return "Invalid profile entry attributes"
+                }
+                if (!seenPayloadIds.add(id)) {
+                    return "Duplicate profile ID detected in bundle: $id"
                 }
                 val pHost = pld.optString("sniBugHost", "")
                 val pDns = pld.optString("dnsIp", "")
@@ -1845,6 +1917,7 @@ class MainActivity : Activity() {
                 } else {
                     true
                 }
+                val hasBackup = !prefs.getString("backup_config_json", "").isNullOrEmpty()
                 JSONObject().apply {
                     put("versionName", info.versionName ?: "10.0.21")
                     put("versionCode", vCode)
@@ -1854,6 +1927,7 @@ class MainActivity : Activity() {
                     put("signingCertSha256", getOwnSigningCertSha256())
                     put("canInstallPackages", canInstall)
                     put("storedConfigVersion", storedVer)
+                    put("hasBackupConfig", hasBackup)
                     put("lastConfigUpdatedAt", prefs.getString("last_config_updated_at", ""))
                     put("lastApkUpdatedAt", prefs.getString("last_apk_updated_at", ""))
                 }.toString()
@@ -1875,6 +1949,47 @@ class MainActivity : Activity() {
                 return ""
             }
             return prefs.getString("active_config_json", "") ?: ""
+        }
+
+        @JavascriptInterface
+        fun rollbackConfig(): String {
+            return try {
+                val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                val backupStr = prefs.getString("backup_config_json", null)
+                if (backupStr.isNullOrBlank()) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("error", "No previous verified configuration backup available.")
+                    }.toString()
+                }
+                val bundle = JSONObject(backupStr)
+                val err = validateRemoteConfigBundle(bundle)
+                if (err != null) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("error", "Stored backup failed validation: $err")
+                    }.toString()
+                }
+                val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
+                val rolledVer = bundle.optString("version", "10.0.21")
+                prefs.edit()
+                    .putString("active_config_json", bundle.toString())
+                    .putString("active_config_version", rolledVer)
+                    .putString("last_config_updated_at", updatedAt)
+                    .remove("backup_config_json")
+                    .apply()
+                JSONObject().apply {
+                    put("ok", true)
+                    put("configVersion", rolledVer)
+                    put("updatedAt", updatedAt)
+                    put("configBundle", bundle)
+                }.toString()
+            } catch (e: Exception) {
+                JSONObject().apply {
+                    put("ok", false)
+                    put("error", e.message ?: "Failed to roll back configuration")
+                }.toString()
+            }
         }
 
         private fun compareVersionsKotlin(a: String, b: String): Int {
@@ -2065,194 +2180,245 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun downloadAndInstallApk(apkUrlStr: String, expectedSha256: String, expectedCertSha256: String) {
-            probeExecutor.execute {
-                val reply = JSONObject()
-                var conn: HttpsURLConnection? = null
-                try {
-                    val primaryUrl = resolveHttpsOriginUrl(apkUrlStr, "/updates/latest.apk")
-                    val fallbackUrl = resolveHttpsOriginUrl("/public/nabz-tunnel-vpn.apk", "")
-                    val urlCandidates = if (primaryUrl.toString() == fallbackUrl.toString()) listOf(primaryUrl) else listOf(primaryUrl, fallbackUrl)
-                    val updatesDir = File(filesDir, "updates")
-                    if (!updatesDir.exists()) updatesDir.mkdirs()
-                    val tempApk = File(updatesDir, "nabz-update.apk.tmp")
-                    val finalApk = File(updatesDir, "nabz-update.apk")
-                    if (tempApk.exists()) tempApk.delete()
+            try {
+                probeExecutor.execute {
+                    val reply = JSONObject()
+                    try {
+                        val primaryUrl = resolveHttpsOriginUrl(apkUrlStr, "/updates/latest.apk")
+                        val fallbackUrl = resolveHttpsOriginUrl("/public/nabz-tunnel-vpn.apk", "")
+                        val urlCandidates = if (primaryUrl.toString() == fallbackUrl.toString()) listOf(primaryUrl) else listOf(primaryUrl, fallbackUrl)
+                        val updatesDir = File(filesDir, "updates")
+                        if (!updatesDir.exists()) updatesDir.mkdirs()
+                        val tempApk = File(updatesDir, "nabz-update.apk.tmp")
+                        val finalApk = File(updatesDir, "nabz-update.apk")
 
-                    var activeConn: HttpsURLConnection? = null
-                    var lastErr: Exception? = null
-                    for (startUrl in urlCandidates) {
-                        var currentUrl = startUrl
-                        var shouldTryNextCandidate = false
-                        for (hop in 0 until 4) {
-                            val candidateConn = (currentUrl.openConnection() as HttpsURLConnection).apply {
-                                requestMethod = "GET"
-                                instanceFollowRedirects = false
-                                connectTimeout = 15000
-                                readTimeout = 30000
-                                setRequestProperty("Connection", "close")
-                                setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.21")
-                            }
-                            val code = candidateConn.responseCode
-                            if (code in 300..399) {
-                                val loc = candidateConn.getHeaderField("Location")?.trim() ?: ""
-                                try { candidateConn.disconnect() } catch (_: Exception) {}
-                                if (loc.isEmpty()) {
-                                    throw IllegalStateException("Update server unavailable. Please try again later.")
+                        var downloadedBytes = 0L
+                        var actualSha256 = ""
+                        var downloadSucceeded = false
+                        var downloadErr: Exception? = null
+
+                        // Retry up to 3 attempts for interrupted/transient network drops
+                        for (retryIdx in 1..3) {
+                            var conn: HttpsURLConnection? = null
+                            try {
+                                if (tempApk.exists()) tempApk.delete()
+                                var activeConn: HttpsURLConnection? = null
+                                var lastErr: Exception? = null
+                                for (startUrl in urlCandidates) {
+                                    var currentUrl = startUrl
+                                    var shouldTryNextCandidate = false
+                                    for (hop in 0 until 4) {
+                                        val candidateConn = (currentUrl.openConnection() as HttpsURLConnection).apply {
+                                            requestMethod = "GET"
+                                            instanceFollowRedirects = false
+                                            connectTimeout = 15000
+                                            readTimeout = 30000
+                                            setRequestProperty("Connection", "close")
+                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.21")
+                                        }
+                                        val code = candidateConn.responseCode
+                                        if (code in 300..399) {
+                                            val loc = candidateConn.getHeaderField("Location")?.trim() ?: ""
+                                            try { candidateConn.disconnect() } catch (_: Exception) {}
+                                            if (loc.isEmpty()) {
+                                                throw IllegalStateException("Update server unavailable. Please try again later.")
+                                            }
+                                            if (isAuthGateLocationOrBody(loc)) {
+                                                throw IllegalStateException(authGateGuidanceMessage())
+                                            }
+                                            currentUrl = resolveHttpsOriginUrl(URL(currentUrl, loc).toString(), "")
+                                            continue
+                                        }
+                                        if (code == 404) {
+                                            try { candidateConn.disconnect() } catch (_: Exception) {}
+                                            lastErr = IllegalStateException(authGateGuidanceMessage())
+                                            shouldTryNextCandidate = true
+                                            break
+                                        }
+                                        if (code == 401 || code == 403) {
+                                            try { candidateConn.disconnect() } catch (_: Exception) {}
+                                            throw IllegalStateException(authGateGuidanceMessage())
+                                        }
+                                        if (code !in 200..299) {
+                                            try { candidateConn.disconnect() } catch (_: Exception) {}
+                                            throw IllegalStateException("Update server unavailable (HTTP $code). Please try again later.")
+                                        }
+                                        activeConn = candidateConn
+                                        break
+                                    }
+                                    if (activeConn != null) break
+                                    if (!shouldTryNextCandidate) break
                                 }
-                                if (isAuthGateLocationOrBody(loc)) {
+                                conn = activeConn ?: throw (lastErr ?: IllegalStateException("Update server unavailable. Please try again later."))
+                                val ctype = (conn.contentType ?: "").lowercase(Locale.US)
+                                if (ctype.contains("text/html")) {
                                     throw IllegalStateException(authGateGuidanceMessage())
                                 }
-                                currentUrl = resolveHttpsOriginUrl(URL(currentUrl, loc).toString(), "")
-                                continue
-                            }
-                            if (code == 404) {
-                                try { candidateConn.disconnect() } catch (_: Exception) {}
-                                lastErr = IllegalStateException(authGateGuidanceMessage())
-                                shouldTryNextCandidate = true
+
+                                val totalBytes = conn.contentLengthLong
+                                val digest = MessageDigest.getInstance("SHA-256")
+                                var bytesThisAttempt = 0L
+                                var lastPct = -1
+
+                                conn.inputStream.use { input ->
+                                    FileOutputStream(tempApk).use { out ->
+                                        val buf = ByteArray(16384)
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            out.write(buf, 0, n)
+                                            digest.update(buf, 0, n)
+                                            bytesThisAttempt += n
+                                            val pct = if (totalBytes > 0) ((bytesThisAttempt * 100L) / totalBytes).toInt().coerceIn(0, 100) else 50
+                                            if (pct != lastPct) {
+                                                lastPct = pct
+                                                evalJs("window.onApkDownloadProgress && window.onApkDownloadProgress($pct, $bytesThisAttempt, $totalBytes);")
+                                            }
+                                        }
+                                        out.fd.sync()
+                                    }
+                                }
+
+                                if (bytesThisAttempt <= 0L || (totalBytes > 0L && bytesThisAttempt != totalBytes)) {
+                                    throw java.io.IOException("Incomplete APK download ($bytesThisAttempt of $totalBytes bytes)")
+                                }
+
+                                val actualShaBytes = digest.digest()
+                                val sb = StringBuilder(actualShaBytes.size * 2)
+                                for (b in actualShaBytes) {
+                                    sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xFF))
+                                }
+                                actualSha256 = sb.toString()
+                                downloadedBytes = bytesThisAttempt
+                                downloadSucceeded = true
                                 break
-                            }
-                            if (code == 401 || code == 403) {
-                                try { candidateConn.disconnect() } catch (_: Exception) {}
-                                throw IllegalStateException(authGateGuidanceMessage())
-                            }
-                            if (code !in 200..299) {
-                                try { candidateConn.disconnect() } catch (_: Exception) {}
-                                throw IllegalStateException("Update server unavailable. Please try again later.")
-                            }
-                            activeConn = candidateConn
-                            break
-                        }
-                        if (activeConn != null) break
-                        if (!shouldTryNextCandidate) break
-                    }
-                    conn = activeConn ?: throw (lastErr ?: IllegalStateException("Update server unavailable. Please try again later."))
-                    val ctype = (conn.contentType ?: "").lowercase(Locale.US)
-                    if (ctype.contains("text/html")) {
-                        throw IllegalStateException(authGateGuidanceMessage())
-                    }
-                    val totalBytes = conn.contentLengthLong
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var downloadedBytes = 0L
-                    var lastPct = -1
-
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tempApk).use { out ->
-                            val buf = ByteArray(16384)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                digest.update(buf, 0, n)
-                                downloadedBytes += n
-                                val pct = if (totalBytes > 0) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 50
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    evalJs("window.onApkDownloadProgress && window.onApkDownloadProgress($pct, $downloadedBytes, $totalBytes);")
+                            } catch (e: SecurityException) {
+                                downloadErr = e
+                                break
+                            } catch (e: IllegalStateException) {
+                                downloadErr = e
+                                if (retryIdx < 3) {
+                                    try { Thread.sleep(1000L * retryIdx) } catch (_: InterruptedException) { break }
                                 }
-                            }
-                            out.fd.sync()
-                        }
-                    }
-
-                    val actualShaBytes = digest.digest()
-                    val sb = StringBuilder(actualShaBytes.size * 2)
-                    for (b in actualShaBytes) {
-                        sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xFF))
-                    }
-                    val actualSha256 = sb.toString()
-
-                    val normExpectedSha = expectedSha256.trim().lowercase(Locale.US)
-                    if (normExpectedSha.length == 64 && actualSha256 != normExpectedSha) {
-                        tempApk.delete()
-                        throw SecurityException("APK SHA-256 verification failed (expected $normExpectedSha, got $actualSha256)")
-                    }
-
-                    val pkgArchive = packageManager.getPackageArchiveInfo(tempApk.absolutePath, 0)
-                        ?: throw IllegalArgumentException("Downloaded file is not a valid Android APK archive")
-                    if (!packageName.equals(pkgArchive.packageName)) {
-                        tempApk.delete()
-                        throw SecurityException("Package ID mismatch (${pkgArchive.packageName})")
-                    }
-
-                    val archiveCert = getArchiveSigningCertSha256(tempApk.absolutePath)
-                    val ownCert = getOwnSigningCertSha256()
-                    val normExpectedCert = expectedCertSha256.trim().lowercase(Locale.US)
-                    if (archiveCert.isEmpty()) {
-                        tempApk.delete()
-                        throw SecurityException("Downloaded APK is missing a valid signing certificate")
-                    }
-                    if (ownCert.isNotEmpty() && archiveCert != ownCert) {
-                        tempApk.delete()
-                        throw SecurityException("Downloaded APK signing certificate does not match installed NABZ signature")
-                    }
-                    if (normExpectedCert.length == 64 && archiveCert != normExpectedCert) {
-                        tempApk.delete()
-                        throw SecurityException("Downloaded APK certificate mismatch against manifest")
-                    }
-
-                    if (finalApk.exists()) finalApk.delete()
-                    if (!tempApk.renameTo(finalApk)) {
-                        tempApk.copyTo(finalApk, overwrite = true)
-                        tempApk.delete()
-                    }
-
-                    val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
-                    getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString("last_apk_updated_at", updatedAt)
-                        .apply()
-
-                    val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
-                    } else {
-                        true
-                    }
-
-                    if (!canInstall) {
-                        reply.put("ok", true)
-                        reply.put("requiresInstallPermission", true)
-                        reply.put("sha256", actualSha256)
-                        reply.put("certSha256", archiveCert)
-                        reply.put("bytes", downloadedBytes)
-                        reply.put("status", "REQUIRES_INSTALL_PERMISSION")
-                    } else {
-                        val contentUri = Uri.parse("content://com.nabz.tunnel.fileprovider/nabz-update.apk")
-                        mainHandler.post {
-                            try {
-                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(contentUri, "application/vnd.android.package-archive")
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                startActivity(installIntent)
                             } catch (e: Exception) {
+                                downloadErr = e
+                                if (retryIdx < 3) {
+                                    try { Thread.sleep(1000L * retryIdx) } catch (_: InterruptedException) { break }
+                                }
+                            } finally {
+                                try { conn?.disconnect() } catch (_: Exception) {}
+                            }
+                        }
+
+                        if (!downloadSucceeded) {
+                            if (tempApk.exists()) tempApk.delete()
+                            throw (downloadErr ?: IllegalStateException("APK download failed after retries"))
+                        }
+
+                        val normExpectedSha = expectedSha256.trim().lowercase(Locale.US)
+                        if (normExpectedSha.length == 64 && actualSha256 != normExpectedSha) {
+                            tempApk.delete()
+                            throw SecurityException("APK SHA-256 verification failed (expected $normExpectedSha, got $actualSha256)")
+                        }
+
+                        val pkgArchive = packageManager.getPackageArchiveInfo(tempApk.absolutePath, 0)
+                        if (pkgArchive == null) {
+                            tempApk.delete()
+                            throw IllegalArgumentException("Downloaded file is not a valid Android APK archive")
+                        }
+                        if (!packageName.equals(pkgArchive.packageName)) {
+                            tempApk.delete()
+                            throw SecurityException("Package ID mismatch (${pkgArchive.packageName})")
+                        }
+
+                        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgArchive.longVersionCode else {
+                            @Suppress("DEPRECATION")
+                            pkgArchive.versionCode.toLong()
+                        }
+
+                        val archiveCert = getArchiveSigningCertSha256(tempApk.absolutePath)
+                        val ownCert = getOwnSigningCertSha256()
+                        val normExpectedCert = expectedCertSha256.trim().lowercase(Locale.US)
+                        if (archiveCert.isEmpty()) {
+                            tempApk.delete()
+                            throw SecurityException("Downloaded APK is missing a valid signing certificate")
+                        }
+                        if (ownCert.isNotEmpty() && archiveCert != ownCert) {
+                            tempApk.delete()
+                            throw SecurityException("Downloaded APK signing certificate does not match installed NABZ signature")
+                        }
+                        if (normExpectedCert.length == 64 && archiveCert != normExpectedCert) {
+                            tempApk.delete()
+                            throw SecurityException("Downloaded APK certificate mismatch against manifest")
+                        }
+
+                        if (finalApk.exists()) finalApk.delete()
+                        if (!tempApk.renameTo(finalApk)) {
+                            tempApk.copyTo(finalApk, overwrite = true)
+                            tempApk.delete()
+                        }
+
+                        val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
+                        } else {
+                            true
+                        }
+
+                        val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                        if (!canInstall) {
+                            prefs.edit()
+                                .putLong("pending_apk_target_code", archiveCode)
+                                .putString("pending_apk_target_name", pkgArchive.versionName ?: "")
+                                .apply()
+                            reply.put("ok", true)
+                            reply.put("requiresInstallPermission", true)
+                            reply.put("sha256", actualSha256)
+                            reply.put("certSha256", archiveCert)
+                            reply.put("bytes", downloadedBytes)
+                            reply.put("status", "REQUIRES_INSTALL_PERMISSION")
+                        } else {
+                            prefs.edit()
+                                .putLong("pending_apk_target_code", archiveCode)
+                                .putString("pending_apk_target_name", pkgArchive.versionName ?: "")
+                                .apply()
+                            val contentUri = Uri.parse("content://com.nabz.tunnel.fileprovider/nabz-update.apk")
+                            mainHandler.post {
                                 try {
-                                    @Suppress("DEPRECATION")
-                                    val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                                        data = contentUri
+                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(contentUri, "application/vnd.android.package-archive")
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    startActivity(fallbackIntent)
-                                } catch (e2: Exception) {
-                                    Log.e(TAG, "APK installer launch failed: ${e2.message}")
+                                    startActivity(installIntent)
+                                } catch (_: Exception) {
+                                    try {
+                                        @Suppress("DEPRECATION")
+                                        val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                                            data = contentUri
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        startActivity(fallbackIntent)
+                                    } catch (e2: Exception) {
+                                        Log.e(TAG, "APK installer launch failed: ${e2.message}")
+                                    }
                                 }
                             }
+                            reply.put("ok", true)
+                            reply.put("requiresInstallPermission", false)
+                            reply.put("sha256", actualSha256)
+                            reply.put("certSha256", archiveCert)
+                            reply.put("bytes", downloadedBytes)
+                            reply.put("status", "INSTALLER_LAUNCHED")
                         }
-                        reply.put("ok", true)
-                        reply.put("requiresInstallPermission", false)
-                        reply.put("sha256", actualSha256)
-                        reply.put("certSha256", archiveCert)
-                        reply.put("bytes", downloadedBytes)
-                        reply.put("status", "INSTALLER_LAUNCHED")
+                    } catch (e: Exception) {
+                        reply.put("ok", false)
+                        reply.put("status", "FAILED")
+                        reply.put("error", e.message ?: "APK update failed")
                     }
-                } catch (e: Exception) {
-                    reply.put("ok", false)
-                    reply.put("status", "FAILED")
-                    reply.put("error", e.message ?: "APK update failed")
-                } finally {
-                    try { conn?.disconnect() } catch (_: Exception) {}
+                    val safePayload = JSONObject.quote(reply.toString())
+                    evalJs("window.onApkInstallResult && window.onApkInstallResult(JSON.parse($safePayload));")
                 }
-                val safePayload = JSONObject.quote(reply.toString())
-                evalJs("window.onApkInstallResult && window.onApkInstallResult(JSON.parse($safePayload));")
+            } catch (e: Exception) {
+                Log.w(TAG, "downloadAndInstallApk dispatch failed: ${e.message}")
             }
         }
 
@@ -2330,74 +2496,102 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun runPrivacyAudit() {
-            probeExecutor.execute {
-                val report = JSONObject()
-                try {
-                    val vpnConnected = NabzVpnService.liveState == "CONNECTED"
-                    val serverIp = NabzVpnService.liveServerIp
-                    val serverHost = NabzVpnService.liveServerHost
-                    val serverPort = NabzVpnService.liveServerPort
-
-                    val tlsCheck = NabzVpnService.inspectTlsAndCipher(serverIp, serverHost, serverPort)
-                    val tlsVerified = tlsCheck.optBoolean("verified", false)
-                    val cipherSuite = tlsCheck.optString("cipherSuite", NabzVpnService.liveCipherSuite)
-                    val tlsProtocol = tlsCheck.optString("tlsProtocol", NabzVpnService.liveTlsProtocol)
-                    val certSha = tlsCheck.optString("peerCertSha256", NabzVpnService.liveServerCertSha256)
-
-                    // Inspect active Android link properties for DNS & IPv6 state
-                    var dnsAddresses = emptyList<String>()
-                    var hasIpv6Link = false
-                    var lockdownDetected = "UNKNOWN"
+            try {
+                probeExecutor.execute {
+                    val report = JSONObject()
                     try {
-                        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                        val activeNet = cm.activeNetwork
-                        val lp = if (activeNet != null) cm.getLinkProperties(activeNet) else null
-                        if (lp != null) {
-                            dnsAddresses = lp.dnsServers.mapNotNull { it.hostAddress }
-                            hasIpv6Link = lp.linkAddresses.any { it.address is java.net.Inet6Address }
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
-                            lockdownDetected = if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
-                                "OS_CHECKABLE"
-                            } else {
-                                "REQUIRES_SETTINGS_CHECK"
+                        val vpnConnected = NabzVpnService.liveState == "CONNECTED"
+                        val isFullGateway = vpnConnected && NabzVpnService.liveIsFullVpnGateway
+                        val tunnelMode = NabzVpnService.liveTunnelMode
+                        val serverIp = NabzVpnService.liveServerIp
+                        val serverHost = NabzVpnService.liveServerHost
+                        val serverPort = NabzVpnService.liveServerPort
+
+                        val tlsCheck = NabzVpnService.inspectTlsAndCipher(serverIp, serverHost, serverPort)
+                        val tlsVerified = tlsCheck.optBoolean("verified", false)
+                        val cipherSuite = tlsCheck.optString("cipherSuite", NabzVpnService.liveCipherSuite)
+                        val tlsProtocol = tlsCheck.optString("tlsProtocol", NabzVpnService.liveTlsProtocol)
+                        val certSha = tlsCheck.optString("peerCertSha256", NabzVpnService.liveServerCertSha256)
+
+                        // Inspect active Android link properties for DNS & IPv6 state
+                        var dnsAddresses = emptyList<String>()
+                        var hasIpv6Link = false
+                        var lockdownDetected = "UNKNOWN"
+                        try {
+                            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                            val activeNet = cm.activeNetwork
+                            val lp = if (activeNet != null) cm.getLinkProperties(activeNet) else null
+                            if (lp != null) {
+                                dnsAddresses = lp.dnsServers.mapNotNull { it.hostAddress }
+                                hasIpv6Link = lp.linkAddresses.any { it.address is java.net.Inet6Address }
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+                                lockdownDetected = if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
+                                    "OS_CHECKABLE"
+                                } else {
+                                    "REQUIRES_SETTINGS_CHECK"
+                                }
+                            }
+                        } catch (_: Exception) {}
+
+                        // Verify live DoH wire query if VPN active
+                        var dohWorking = false
+                        var adBlockVerified = false
+                        val adBlockActive = vpnConnected && NabzVpnService.liveAdBlockEnabled
+                        if (vpnConnected) {
+                            val resolvedFb = NabzVpnService.resolveDomainToIpv4ViaDoH("cloudflare.com")
+                            dohWorking = !resolvedFb.isNullOrEmpty()
+                            if (adBlockActive) {
+                                val resolvedAd = NabzVpnService.resolveDomainToIpv4ViaDoH("doubleclick.net")
+                                adBlockVerified = resolvedAd == "0.0.0.0"
                             }
                         }
-                    } catch (_: Exception) {}
 
-                    // Verify live DoH wire query if VPN active
-                    var dohWorking = false
-                    if (vpnConnected) {
-                        val resolvedFb = NabzVpnService.resolveDomainToIpv4ViaDoH("cloudflare.com")
-                        dohWorking = !resolvedFb.isNullOrEmpty()
+                        val dnsArray = JSONArray()
+                        for (addr in dnsAddresses) {
+                            dnsArray.put(addr)
+                        }
+                        val effectiveDns = if (vpnConnected) {
+                            "${NabzVpnService.liveDns} (DoH/DoT)"
+                        } else {
+                            dnsAddresses.firstOrNull() ?: "System Default"
+                        }
+
+                        report.put("ok", true)
+                        report.put("checkedAt", java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date()))
+                        report.put("vpnConnected", vpnConnected)
+                        report.put("isFullVpnGateway", isFullGateway)
+                        report.put("tunnelMode", tunnelMode)
+                        report.put("tlsProtocol", tlsProtocol)
+                        report.put("cipherSuite", cipherSuite.ifBlank { if (vpnConnected) "Unavailable" else "None" })
+                        report.put("serverHost", if (vpnConnected) serverHost.ifBlank { "Unavailable" } else "None")
+                        report.put("serverIp", if (isFullGateway) serverIp else "")
+                        report.put("serverPort", if (vpnConnected) serverPort else 0)
+                        report.put("serverCertSha256", if (tlsVerified) certSha else "")
+                        report.put("serverVerified", tlsVerified)
+                        report.put("activeDns", effectiveDns)
+                        report.put("strictEncryptedDns", NabzVpnService.liveStrictEncryptedDns)
+                        report.put("killSwitchEnabled", NabzVpnService.liveKillSwitchEnabled)
+                        report.put("zeroLogMode", NabzVpnService.liveZeroLogMode)
+                        report.put("adBlockEnabled", NabzVpnService.liveAdBlockEnabled)
+                        report.put("adBlockVerified", adBlockVerified)
+                        report.put("adsBlockedCount", NabzVpnService.liveAdsBlockedCount)
+                        report.put("dohResolutionActive", dohWorking)
+                        report.put("systemDnsServers", dnsArray)
+                        report.put("ipv6SinkholeActive", vpnConnected)
+                        report.put("linkHasIpv6", hasIpv6Link)
+                        report.put("lockdownState", lockdownDetected)
+                        report.put("configIntegrityVerified", true)
+                    } catch (e: Exception) {
+                        report.put("ok", false)
+                        report.put("error", e.message ?: "Privacy audit failed")
                     }
-
-                    report.put("ok", true)
-                    report.put("checkedAt", java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date()))
-                    report.put("vpnConnected", vpnConnected)
-                    report.put("tlsProtocol", tlsProtocol)
-                    report.put("cipherSuite", "Protected")
-                    report.put("serverHost", "Protected")
-                    report.put("serverIp", "Protected")
-                    report.put("serverPort", 0)
-                    report.put("serverCertSha256", if (tlsVerified) "verified" else "")
-                    report.put("serverVerified", tlsVerified)
-                    report.put("activeDns", "Protected DNS Guard")
-                    report.put("strictEncryptedDns", NabzVpnService.liveStrictEncryptedDns)
-                    report.put("killSwitchEnabled", NabzVpnService.liveKillSwitchEnabled)
-                    report.put("zeroLogMode", NabzVpnService.liveZeroLogMode)
-                    report.put("dohResolutionActive", dohWorking)
-                    report.put("systemDnsServers", JSONArray())
-                    report.put("ipv6SinkholeActive", vpnConnected)
-                    report.put("linkHasIpv6", hasIpv6Link)
-                    report.put("lockdownState", lockdownDetected)
-                } catch (e: Exception) {
-                    report.put("ok", false)
-                    report.put("error", e.message ?: "Privacy audit failed")
+                    val safePayload = JSONObject.quote(report.toString())
+                    evalJs("window.onPrivacyAuditResult && window.onPrivacyAuditResult(JSON.parse($safePayload));")
                 }
-                val safePayload = JSONObject.quote(report.toString())
-                evalJs("window.onPrivacyAuditResult && window.onPrivacyAuditResult(JSON.parse($safePayload));")
+            } catch (e: Exception) {
+                Log.w(TAG, "runPrivacyAudit dispatch failed: ${e.message}")
             }
         }
 
@@ -2409,268 +2603,297 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun runNativeSpeedTest(configJson: String) {
             speedTestCancelFlag.set(false)
-            probeExecutor.execute {
-                val result = JSONObject()
-                val testStartMs = System.currentTimeMillis()
-                try {
-                    val cfg = if (configJson.isNotBlank()) JSONObject(configJson) else JSONObject()
-                    val activeServerIp = cfg.optString("serverIp", NabzVpnService.liveServerIp).ifBlank { "1.1.1.2" }
-                    val activeServerPort = cfg.optInt("serverPort", NabzVpnService.liveServerPort)
-                    val activeServerName = cfg.optString("serverName", NabzVpnService.liveServerName)
-                    val vpnConnected = NabzVpnService.liveState == "CONNECTED"
-                    val vpnProtocol = "NABZ Secure Tunnel"
-
-                    // 1. Multi-sample RTT, Min Ping, Jitter & Packet Loss (TCP + HTTPS fallback)
-                    val serverSamples = ArrayList<Int>(4)
-                    var losses = 0
-                    for (i in 0 until 4) {
-                        if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                        val sock = Socket()
-                        try {
-                            val t0 = System.currentTimeMillis()
-                            sock.connect(InetSocketAddress(activeServerIp, activeServerPort), 2200)
-                            serverSamples.add(maxOf(1, (System.currentTimeMillis() - t0).toInt()))
-                        } catch (_: Exception) {
-                            losses++
-                        } finally {
-                            try { sock.close() } catch (_: Exception) {}
+            try {
+                probeExecutor.execute {
+                    val result = JSONObject()
+                    val testStartMs = System.currentTimeMillis()
+                    try {
+                        val cfg = if (configJson.isNotBlank()) JSONObject(configJson) else JSONObject()
+                        val vpnConnected = NabzVpnService.liveState == "CONNECTED"
+                        val requestedMode = cfg.optString("mode", if (vpnConnected) "vpn" else "normal").trim().lowercase(Locale.US)
+                        val testMode = if (requestedMode == "vpn") "vpn" else "normal"
+                        if (testMode == "vpn" && !vpnConnected) {
+                            throw IllegalStateException("VPN-connected mode requires an active tunnel connection.")
                         }
-                        evalJs("window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('ping', ${(i + 1) * 5}, 0);")
-                    }
-                    val activeUpdateOrigin = getEffectiveUpdateOrigin()
-                    if (serverSamples.isEmpty()) {
-                        losses = 0
-                        val fallbackUrls = listOf("https://1.1.1.1/cdn-cgi/trace", "$activeUpdateOrigin/health")
-                        for (attemptIdx in 0 until 3) {
+                        val activeServerIp = cfg.optString("serverIp", NabzVpnService.liveServerIp).ifBlank { "1.1.1.2" }
+                        val activeServerPort = cfg.optInt("serverPort", NabzVpnService.liveServerPort)
+                        val activeServerName = cfg.optString("serverName", NabzVpnService.liveServerName)
+                        val bypassNetwork = if (testMode == "normal" && vpnConnected) NabzVpnService.livePhysicalNetwork else null
+                        val vpnProtocol = if (vpnConnected) NabzVpnService.liveProtocol else "Direct Connection"
+
+                        fun openModeHttpsConn(targetUrl: String): HttpsURLConnection {
+                            val urlObj = URL(targetUrl)
+                            return if (bypassNetwork != null) {
+                                bypassNetwork.openConnection(urlObj) as HttpsURLConnection
+                            } else {
+                                urlObj.openConnection() as HttpsURLConnection
+                            }
+                        }
+
+                        // 1. Multi-sample RTT, Min Ping, Jitter & Packet Loss (TCP + HTTPS fallback)
+                        val serverSamples = ArrayList<Int>(4)
+                        var losses = 0
+                        for (i in 0 until 4) {
                             if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                            var sampled = false
-                            for (probeUrl in fallbackUrls) {
-                                if (sampled) break
-                                var connProbe: HttpsURLConnection? = null
-                                try {
-                                    val t0 = System.currentTimeMillis()
-                                    connProbe = (URL(probeUrl).openConnection() as HttpsURLConnection).apply {
-                                        requestMethod = "GET"
-                                        connectTimeout = 2500
-                                        readTimeout = 2500
-                                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                                    }
-                                    connProbe.responseCode
-                                    serverSamples.add(maxOf(1, (System.currentTimeMillis() - t0).toInt()))
-                                    sampled = true
-                                } catch (_: Exception) {
-                                } finally {
-                                    try { connProbe?.disconnect() } catch (_: Exception) {}
+                            val sock = Socket()
+                            try {
+                                if (bypassNetwork != null) {
+                                    try { bypassNetwork.bindSocket(sock) } catch (_: Exception) {}
                                 }
+                                val t0 = System.currentTimeMillis()
+                                sock.connect(InetSocketAddress(activeServerIp, activeServerPort), 2200)
+                                serverSamples.add(maxOf(1, (System.currentTimeMillis() - t0).toInt()))
+                            } catch (_: Exception) {
+                                losses++
+                            } finally {
+                                try { sock.close() } catch (_: Exception) {}
                             }
-                            if (!sampled) losses++
-                            evalJs("window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('ping', ${20 + attemptIdx * 2}, 0);")
+                            evalJs("window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('ping', ${(i + 1) * 5}, 0);")
                         }
-                    }
-                    if (serverSamples.isEmpty()) {
-                        throw IllegalStateException("Network connection unreachable during latency check")
-                    }
-                    val avgPing = maxOf(1, serverSamples.sum() / serverSamples.size)
-                    val minPing = serverSamples.minOrNull() ?: avgPing
-                    var deltaSum = 0
-                    if (serverSamples.size > 1) {
-                        for (i in 1 until serverSamples.size) {
-                            deltaSum += kotlin.math.abs(serverSamples[i] - serverSamples[i - 1])
-                        }
-                    }
-                    val jitter = if (serverSamples.size > 1) deltaSum / (serverSamples.size - 1) else 0
-                    val lossPct = (losses * 100) / 4
-
-                    // External baseline HTTPS RTT check
-                    var externalLatencyMs = -1
-                    try {
-                        val tExt = System.currentTimeMillis()
-                        val extConn = (URL("https://1.1.1.1/cdn-cgi/trace").openConnection() as HttpsURLConnection).apply {
-                            connectTimeout = 3000
-                            readTimeout = 3000
-                            setRequestProperty("User-Agent", "Mozilla/5.0")
-                        }
-                        extConn.responseCode
-                        externalLatencyMs = maxOf(1, (System.currentTimeMillis() - tExt).toInt())
-                        extConn.disconnect()
-                    } catch (_: Exception) {}
-
-                    // 2. Adaptive Multi-Stream Download Throughput (3 x 1.5 MB = 4.5 MB with active multi-endpoint fallback)
-                    if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                    val dlBytesAtomic = java.util.concurrent.atomic.AtomicLong(0L)
-                    val dlTargetTotal = 3L * 1572864L
-                    val dlPool = Executors.newFixedThreadPool(3)
-                    val dlStart = System.nanoTime()
-                    val dlFutures = (0 until 3).map { streamIdx ->
-                        dlPool.submit<Unit> {
-                            val urls = listOf(
-                                "https://speed.cloudflare.com/__down?bytes=1572864&s=$streamIdx",
-                                "$activeUpdateOrigin/api/speedtest/chunk?size=1572864&stream=$streamIdx"
-                            )
-                            var streamDone = false
-                            var lastErr: Exception? = null
-                            for (candidateUrl in urls) {
-                                if (streamDone) break
-                                var sConn: HttpsURLConnection? = null
-                                try {
-                                    sConn = (URL(candidateUrl).openConnection() as HttpsURLConnection).apply {
-                                        requestMethod = "GET"
-                                        connectTimeout = 8000
-                                        readTimeout = 16000
-                                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                                        setRequestProperty("Cache-Control", "no-store")
-                                    }
-                                    val sCode = sConn.responseCode
-                                    if (sCode !in 200..299) {
-                                        throw IllegalStateException("Download stream HTTP $sCode")
-                                    }
-                                    sConn.inputStream.use { input ->
-                                        val buf = ByteArray(16384)
-                                        while (true) {
-                                            if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                                            val n = input.read(buf)
-                                            if (n <= 0) break
-                                            dlBytesAtomic.addAndGet(n.toLong())
+                        val activeUpdateOrigin = getEffectiveUpdateOrigin()
+                        if (serverSamples.isEmpty()) {
+                            losses = 0
+                            val fallbackUrls = listOf("https://1.1.1.1/cdn-cgi/trace", "$activeUpdateOrigin/health")
+                            for (attemptIdx in 0 until 3) {
+                                if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                                var sampled = false
+                                for (probeUrl in fallbackUrls) {
+                                    if (sampled) break
+                                    var connProbe: HttpsURLConnection? = null
+                                    try {
+                                        val t0 = System.currentTimeMillis()
+                                        connProbe = openModeHttpsConn(probeUrl).apply {
+                                            requestMethod = "GET"
+                                            connectTimeout = 2500
+                                            readTimeout = 2500
+                                            setRequestProperty("User-Agent", "Mozilla/5.0")
                                         }
+                                        connProbe.responseCode
+                                        serverSamples.add(maxOf(1, (System.currentTimeMillis() - t0).toInt()))
+                                        sampled = true
+                                    } catch (_: Exception) {
+                                    } finally {
+                                        try { connProbe?.disconnect() } catch (_: Exception) {}
                                     }
-                                    streamDone = true
-                                } catch (e: InterruptedException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    lastErr = e
-                                } finally {
-                                    try { sConn?.disconnect() } catch (_: Exception) {}
                                 }
-                            }
-                            if (!streamDone) {
-                                throw (lastErr ?: IllegalStateException("Download stream unreachable"))
+                                if (!sampled) losses++
+                                evalJs("window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('ping', ${20 + attemptIdx * 2}, 0);")
                             }
                         }
-                    }
-                    while (dlFutures.any { !it.isDone }) {
-                        if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                        val curDl = dlBytesAtomic.get()
-                        val elSec = maxOf((System.nanoTime() - dlStart) / 1e9, 0.05)
-                        val curMbps = (curDl * 8.0) / elSec / (1024.0 * 1024.0)
-                        val pct = 25 + ((curDl * 35L) / dlTargetTotal).toInt().coerceIn(0, 35)
-                        evalJs(String.format(Locale.US, "window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('download', %d, %.2f);", pct, curMbps))
-                        Thread.sleep(160L)
-                    }
-                    try {
-                        for (f in dlFutures) f.get()
-                    } finally {
-                        dlPool.shutdownNow()
-                    }
-                    val dlBytes = dlBytesAtomic.get()
-                    val dlElapsedSec = maxOf((System.nanoTime() - dlStart) / 1e9, 0.05)
-                    val dlMbps = (dlBytes * 8.0) / dlElapsedSec / (1024.0 * 1024.0)
+                        if (serverSamples.isEmpty()) {
+                            throw IllegalStateException("Network connection unreachable during latency check")
+                        }
+                        val avgPing = maxOf(1, serverSamples.sum() / serverSamples.size)
+                        val minPing = serverSamples.minOrNull() ?: avgPing
+                        var deltaSum = 0
+                        if (serverSamples.size > 1) {
+                            for (i in 1 until serverSamples.size) {
+                                deltaSum += kotlin.math.abs(serverSamples[i] - serverSamples[i - 1])
+                            }
+                        }
+                        val jitter = if (serverSamples.size > 1) deltaSum / (serverSamples.size - 1) else 0
+                        val lossPct = (losses * 100) / 4
 
-                    // 3. Adaptive Multi-Stream Upload Throughput (2 x 1 MB = 2 MB with active multi-endpoint fallback)
-                    if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                    val uploadPerStream = 1048576
-                    val upTargetTotal = 2L * uploadPerStream.toLong()
-                    val upPayload = ByteArray(16384) { ((it * 31) and 0xFF).toByte() }
-                    val upBytesAtomic = java.util.concurrent.atomic.AtomicLong(0L)
-                    val upPool = Executors.newFixedThreadPool(2)
-                    val upStart = System.nanoTime()
-                    val upFutures = (0 until 2).map {
-                        upPool.submit<Unit> {
-                            val upUrls = listOf(
-                                "https://speed.cloudflare.com/__up",
-                                "$activeUpdateOrigin/api/speedtest/upload"
-                            )
-                            var upDone = false
-                            var lastUpErr: Exception? = null
-                            for (candidateUp in upUrls) {
-                                if (upDone) break
-                                var uConn: HttpsURLConnection? = null
-                                var sentThisAttempt = 0L
-                                try {
-                                    uConn = (URL(candidateUp).openConnection() as HttpsURLConnection).apply {
-                                        requestMethod = "POST"
-                                        doOutput = true
-                                        setFixedLengthStreamingMode(uploadPerStream)
-                                        connectTimeout = 8000
-                                        readTimeout = 16000
-                                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                                        setRequestProperty("Content-Type", "application/octet-stream")
-                                    }
-                                    uConn.outputStream.use { out ->
-                                        var remaining = uploadPerStream
-                                        while (remaining > 0) {
-                                            if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                                            val chunk = minOf(upPayload.size, remaining)
-                                            out.write(upPayload, 0, chunk)
-                                            upBytesAtomic.addAndGet(chunk.toLong())
-                                            sentThisAttempt += chunk.toLong()
-                                            remaining -= chunk
+                        // External baseline HTTPS RTT check
+                        var externalLatencyMs = -1
+                        try {
+                            val tExt = System.currentTimeMillis()
+                            val extConn = openModeHttpsConn("https://1.1.1.1/cdn-cgi/trace").apply {
+                                connectTimeout = 3000
+                                readTimeout = 3000
+                                setRequestProperty("User-Agent", "Mozilla/5.0")
+                            }
+                            extConn.responseCode
+                            externalLatencyMs = maxOf(1, (System.currentTimeMillis() - tExt).toInt())
+                            extConn.disconnect()
+                        } catch (_: Exception) {}
+
+                        // 2. Adaptive Multi-Stream Download Throughput (3 x 1.5 MB = 4.5 MB with active multi-endpoint fallback)
+                        if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                        val dlBytesAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+                        val dlTargetTotal = 3L * 1572864L
+                        val dlPool = Executors.newFixedThreadPool(3)
+                        val dlStart = System.nanoTime()
+                        val dlFutures = (0 until 3).map { streamIdx ->
+                            dlPool.submit<Unit> {
+                                val urls = listOf(
+                                    "https://speed.cloudflare.com/__down?bytes=1572864&s=$streamIdx",
+                                    "$activeUpdateOrigin/api/speedtest/chunk?size=1572864&stream=$streamIdx"
+                                )
+                                var streamDone = false
+                                var lastErr: Exception? = null
+                                for (candidateUrl in urls) {
+                                    if (streamDone) break
+                                    var sConn: HttpsURLConnection? = null
+                                    try {
+                                        sConn = openModeHttpsConn(candidateUrl).apply {
+                                            requestMethod = "GET"
+                                            connectTimeout = 8000
+                                            readTimeout = 16000
+                                            setRequestProperty("User-Agent", "Mozilla/5.0")
+                                            setRequestProperty("Cache-Control", "no-store")
                                         }
-                                        out.flush()
+                                        val sCode = sConn.responseCode
+                                        if (sCode !in 200..299) {
+                                            throw IllegalStateException("Download stream HTTP $sCode")
+                                        }
+                                        sConn.inputStream.use { input ->
+                                            val buf = ByteArray(16384)
+                                            while (true) {
+                                                if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                                                val n = input.read(buf)
+                                                if (n <= 0) break
+                                                dlBytesAtomic.addAndGet(n.toLong())
+                                            }
+                                        }
+                                        streamDone = true
+                                    } catch (e: InterruptedException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        lastErr = e
+                                    } finally {
+                                        try { sConn?.disconnect() } catch (_: Exception) {}
                                     }
-                                    val uCode = uConn.responseCode
-                                    if (uCode !in 200..299) {
-                                        throw IllegalStateException("Upload stream HTTP $uCode")
-                                    }
-                                    upDone = true
-                                } catch (e: InterruptedException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    if (sentThisAttempt > 0) {
-                                        upBytesAtomic.addAndGet(-sentThisAttempt)
-                                    }
-                                    lastUpErr = e
-                                } finally {
-                                    try { uConn?.disconnect() } catch (_: Exception) {}
+                                }
+                                if (!streamDone) {
+                                    throw (lastErr ?: IllegalStateException("Download stream unreachable"))
                                 }
                             }
-                            if (!upDone) {
-                                throw (lastUpErr ?: IllegalStateException("Upload stream unreachable"))
+                        }
+                        while (dlFutures.any { !it.isDone }) {
+                            if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                            val curDl = dlBytesAtomic.get()
+                            val elSec = maxOf((System.nanoTime() - dlStart) / 1e9, 0.05)
+                            val curMbps = (curDl * 8.0) / elSec / (1024.0 * 1024.0)
+                            val pct = 25 + ((curDl * 35L) / dlTargetTotal).toInt().coerceIn(0, 35)
+                            evalJs(String.format(Locale.US, "window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('download', %d, %.2f);", pct, curMbps))
+                            Thread.sleep(160L)
+                        }
+                        try {
+                            for (f in dlFutures) f.get()
+                        } finally {
+                            dlPool.shutdownNow()
+                        }
+                        val dlBytes = dlBytesAtomic.get()
+                        if (dlBytes <= 0L) {
+                            throw IllegalStateException("Download test received 0 bytes from upstream.")
+                        }
+                        val dlElapsedSec = maxOf((System.nanoTime() - dlStart) / 1e9, 0.05)
+                        val dlMbps = (dlBytes * 8.0) / dlElapsedSec / (1024.0 * 1024.0)
+
+                        // 3. Adaptive Multi-Stream Upload Throughput (2 x 1 MB = 2 MB with active multi-endpoint fallback)
+                        if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                        val uploadPerStream = 1048576
+                        val upTargetTotal = 2L * uploadPerStream.toLong()
+                        val upPayload = ByteArray(16384) { ((it * 31) and 0xFF).toByte() }
+                        val upBytesAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+                        val upPool = Executors.newFixedThreadPool(2)
+                        val upStart = System.nanoTime()
+                        val upFutures = (0 until 2).map {
+                            upPool.submit<Unit> {
+                                val upUrls = listOf(
+                                    "https://speed.cloudflare.com/__up",
+                                    "$activeUpdateOrigin/api/speedtest/upload"
+                                )
+                                var upDone = false
+                                var lastUpErr: Exception? = null
+                                for (candidateUp in upUrls) {
+                                    if (upDone) break
+                                    var uConn: HttpsURLConnection? = null
+                                    var sentThisAttempt = 0L
+                                    try {
+                                        uConn = openModeHttpsConn(candidateUp).apply {
+                                            requestMethod = "POST"
+                                            doOutput = true
+                                            setFixedLengthStreamingMode(uploadPerStream)
+                                            connectTimeout = 8000
+                                            readTimeout = 16000
+                                            setRequestProperty("User-Agent", "Mozilla/5.0")
+                                            setRequestProperty("Content-Type", "application/octet-stream")
+                                        }
+                                        uConn.outputStream.use { out ->
+                                            var remaining = uploadPerStream
+                                            while (remaining > 0) {
+                                                if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                                                val chunk = minOf(upPayload.size, remaining)
+                                                out.write(upPayload, 0, chunk)
+                                                upBytesAtomic.addAndGet(chunk.toLong())
+                                                sentThisAttempt += chunk.toLong()
+                                                remaining -= chunk
+                                            }
+                                            out.flush()
+                                        }
+                                        val uCode = uConn.responseCode
+                                        if (uCode !in 200..299) {
+                                            throw IllegalStateException("Upload stream HTTP $uCode")
+                                        }
+                                        upDone = true
+                                    } catch (e: InterruptedException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        if (sentThisAttempt > 0) {
+                                            upBytesAtomic.addAndGet(-sentThisAttempt)
+                                        }
+                                        lastUpErr = e
+                                    } finally {
+                                        try { uConn?.disconnect() } catch (_: Exception) {}
+                                    }
+                                }
+                                if (!upDone) {
+                                    throw (lastUpErr ?: IllegalStateException("Upload stream unreachable"))
+                                }
                             }
                         }
-                    }
-                    while (upFutures.any { !it.isDone }) {
-                        if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
-                        val curUp = upBytesAtomic.get()
-                        val elSec = maxOf((System.nanoTime() - upStart) / 1e9, 0.05)
-                        val curMbps = (curUp * 8.0) / elSec / (1024.0 * 1024.0)
-                        val pct = 60 + ((curUp * 35L) / upTargetTotal).toInt().coerceIn(0, 35)
-                        evalJs(String.format(Locale.US, "window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('upload', %d, %.2f);", pct, curMbps))
-                        Thread.sleep(160L)
-                    }
-                    try {
-                        for (f in upFutures) f.get()
-                    } finally {
-                        upPool.shutdownNow()
-                    }
-                    val upBytes = upBytesAtomic.get()
-                    val upElapsedSec = maxOf((System.nanoTime() - upStart) / 1e9, 0.05)
-                    val upMbps = (upBytes * 8.0) / upElapsedSec / (1024.0 * 1024.0)
-                    val durationSec = maxOf((System.currentTimeMillis() - testStartMs) / 1000.0, 0.1)
+                        while (upFutures.any { !it.isDone }) {
+                            if (speedTestCancelFlag.get()) throw InterruptedException("Cancelled")
+                            val curUp = upBytesAtomic.get()
+                            val elSec = maxOf((System.nanoTime() - upStart) / 1e9, 0.05)
+                            val curMbps = (curUp * 8.0) / elSec / (1024.0 * 1024.0)
+                            val pct = 60 + ((curUp * 35L) / upTargetTotal).toInt().coerceIn(0, 35)
+                            evalJs(String.format(Locale.US, "window.onNativeSpeedTestProgress && window.onNativeSpeedTestProgress('upload', %d, %.2f);", pct, curMbps))
+                            Thread.sleep(160L)
+                        }
+                        try {
+                            for (f in upFutures) f.get()
+                        } finally {
+                            upPool.shutdownNow()
+                        }
+                        val upBytes = upBytesAtomic.get()
+                        if (upBytes <= 0L) {
+                            throw IllegalStateException("Upload test transferred 0 bytes.")
+                        }
+                        val upElapsedSec = maxOf((System.nanoTime() - upStart) / 1e9, 0.05)
+                        val upMbps = (upBytes * 8.0) / upElapsedSec / (1024.0 * 1024.0)
+                        val durationSec = maxOf((System.currentTimeMillis() - testStartMs) / 1000.0, 0.1)
 
-                    result.put("ok", true)
-                    result.put("pingMs", avgPing)
-                    result.put("minPingMs", minPing)
-                    result.put("jitterMs", jitter)
-                    result.put("packetLossPct", lossPct)
-                    result.put("downloadMbps", Math.round(dlMbps * 100.0) / 100.0)
-                    result.put("uploadMbps", Math.round(upMbps * 100.0) / 100.0)
-                    result.put("durationSec", Math.round(durationSec * 10.0) / 10.0)
-                    result.put("serverName", activeServerName)
-                    result.put("vpnConnected", vpnConnected)
-                    result.put("vpnProtocol", vpnProtocol)
-                    result.put("vpnLatencyMs", avgPing)
-                    result.put("externalLatencyMs", if (externalLatencyMs > 0) externalLatencyMs else JSONObject.NULL)
-                    result.put("bytesTransferred", dlBytes + upBytes)
-                } catch (e: InterruptedException) {
-                    result.put("ok", false)
-                    result.put("cancelled", true)
-                    result.put("error", "Speed test cancelled")
-                } catch (e: Exception) {
-                    result.put("ok", false)
-                    result.put("error", e.message ?: "Native speed test failed")
+                        result.put("ok", true)
+                        result.put("mode", testMode)
+                        result.put("pingMs", avgPing)
+                        result.put("minPingMs", minPing)
+                        result.put("jitterMs", jitter)
+                        result.put("packetLossPct", lossPct)
+                        result.put("downloadMbps", Math.round(dlMbps * 100.0) / 100.0)
+                        result.put("uploadMbps", Math.round(upMbps * 100.0) / 100.0)
+                        result.put("durationSec", Math.round(durationSec * 10.0) / 10.0)
+                        result.put("serverName", if (testMode == "normal") "Direct ISP Route" else activeServerName)
+                        result.put("vpnConnected", vpnConnected)
+                        result.put("vpnProtocol", vpnProtocol)
+                        result.put("vpnLatencyMs", avgPing)
+                        result.put("externalLatencyMs", if (externalLatencyMs > 0) externalLatencyMs else JSONObject.NULL)
+                        result.put("bytesTransferred", dlBytes + upBytes)
+                    } catch (e: InterruptedException) {
+                        result.put("ok", false)
+                        result.put("cancelled", true)
+                        result.put("error", "Speed test cancelled")
+                    } catch (e: Exception) {
+                        result.put("ok", false)
+                        result.put("error", e.message ?: "Native speed test failed")
+                    }
+                    val safePayload = JSONObject.quote(result.toString())
+                    evalJs("window.onNativeSpeedTestComplete && window.onNativeSpeedTestComplete(JSON.parse($safePayload));")
                 }
-                val safePayload = JSONObject.quote(result.toString())
-                evalJs("window.onNativeSpeedTestComplete && window.onNativeSpeedTestComplete(JSON.parse($safePayload));")
+            } catch (e: Exception) {
+                Log.w(TAG, "runNativeSpeedTest dispatch failed: ${e.message}")
             }
         }
     }
@@ -2736,10 +2959,52 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun checkPendingApkInstallVerification() {
+        try {
+            val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+            val targetCode = prefs.getLong("pending_apk_target_code", 0L)
+            if (targetCode <= 0L) return
+
+            val info = packageManager.getPackageInfo(packageName, 0)
+            val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val installedName = info.versionName ?: "10.0.21"
+            val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
+
+            val verified = installedCode >= targetCode
+            prefs.edit()
+                .remove("pending_apk_target_code")
+                .remove("pending_apk_target_name")
+                .apply {
+                    if (verified) putString("last_apk_updated_at", updatedAt)
+                }
+                .apply()
+
+            val payload = JSONObject().apply {
+                put("verified", verified)
+                put("installedVersion", installedName)
+                put("installedVersionCode", installedCode)
+                put("cancelled", !verified)
+            }
+            val safePayload = JSONObject.quote(payload.toString())
+            if (::webView.isInitialized && !isFinishing && !isDestroyed) {
+                webView.post {
+                    webView.evaluateJavascript(
+                        "window.onApkInstallVerificationResult && window.onApkInstallVerificationResult(JSON.parse($safePayload));",
+                        null
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     override fun onResume() {
         super.onResume()
         applyWindowColors(getSavedThemeMode())
         syncLiveStateToWebView()
+        checkPendingApkInstallVerification()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -3057,11 +3322,124 @@ class NabzVpnService : VpnService() {
         @Volatile var liveServerCertSha256: String = ""
         @Volatile var liveServerVerified: Boolean = false
         @Volatile var liveZeroLogMode: Boolean = false
+        @Volatile var liveAdBlockEnabled: Boolean = false
+        @Volatile var liveAdsBlockedCount: Long = 0L
+        @Volatile var liveTunnelMode: String = "dns-shield"
+        @Volatile var liveIsFullVpnGateway: Boolean = false
         @Volatile var livePingMs: Int = 0
         @Volatile var liveRxTotal: Long = 0L
         @Volatile var liveTxTotal: Long = 0L
         @Volatile var livePhysicalNetwork: Network? = null
         @Volatile var activeInstance: NabzVpnService? = null
+
+        private val AD_BLOCK_DOMAINS = hashSetOf(
+            "doubleclick.net",
+            "googleads.g.doubleclick.net",
+            "pubads.g.doubleclick.net",
+            "adclick.g.doubleclick.net",
+            "static.doubleclick.net",
+            "stats.g.doubleclick.net",
+            "pagead2.googlesyndication.com",
+            "tpc.googlesyndication.com",
+            "adservice.google.com",
+            "googleadservices.com",
+            "googlesyndication.com",
+            "googletagmanager.com",
+            "google-analytics.com",
+            "analytics.google.com",
+            "ads.youtube.com",
+            "s0.2mdn.net",
+            "2mdn.net",
+            "fundingchoicesmessages.google.com",
+            "app-measurement.com",
+            "firebaselogging-pa.googleapis.com",
+            "an.facebook.com",
+            "pixel.facebook.com",
+            "connect.facebook.net",
+            "graph.instagram.com",
+            "ads.instagram.com",
+            "ads-api.twitter.com",
+            "ads-twitter.com",
+            "analytics.twitter.com",
+            "ads.tiktok.com",
+            "analytics.tiktok.com",
+            "business-api.tiktok.com",
+            "pangolin-sdk-toutiao.com",
+            "pangle.io",
+            "applovin.com",
+            "applvn.com",
+            "unityads.unity3d.com",
+            "ads.unity3d.com",
+            "config.unityads.unity3d.com",
+            "ironsrc.mobi",
+            "is.com",
+            "supersonicads.com",
+            "vungle.com",
+            "liftoff.io",
+            "mintegral.com",
+            "rayjump.com",
+            "chartboost.com",
+            "inmobi.com",
+            "inmobi-jp.com",
+            "adcolony.com",
+            "tapjoy.com",
+            "tapjoyads.com",
+            "startappservice.com",
+            "startappexchange.com",
+            "inner-active.mobi",
+            "fyber.com",
+            "amazon-adsystem.com",
+            "aax.amazon-adsystem.com",
+            "mads.amazon-adsystem.com",
+            "criteo.com",
+            "criteo.net",
+            "taboola.com",
+            "outbrain.com",
+            "pubmatic.com",
+            "openx.net",
+            "rubiconproject.com",
+            "adnxs.com",
+            "casalemedia.com",
+            "indexww.com",
+            "sharethrough.com",
+            "3lift.com",
+            "teads.tv",
+            "smartadserver.com",
+            "adform.net",
+            "advertising.com",
+            "ads.yahoo.com",
+            "gemini.yahoo.com",
+            "ads.yandex.com",
+            "an.yandex.ru",
+            "appsflyer.com",
+            "adjust.com",
+            "branch.io",
+            "app.link",
+            "kochava.com",
+            "singular.net",
+            "api.mixpanel.com",
+            "api.amplitude.com",
+            "data.flurry.com",
+            "ads.mopub.com",
+            "mopub.com",
+            "smaato.net",
+            "bidswitch.net",
+            "adsrvr.org",
+            "rlcdn.com",
+            "scorecardresearch.com",
+            "quantserve.com",
+            "moatads.com",
+            "doubleverify.com",
+            "adsafeprotected.com",
+            "ad.xiaomi.com",
+            "data.mistat.xiaomi.com",
+            "tracking.miui.com",
+            "ads.heytapmobile.com",
+            "samsungads.com",
+            "smetrics.samsung.com",
+            "adx.g.doubleclick.net",
+            "admob.com"
+        )
 
         fun isValidPublicIpv4(ip: String): Boolean {
             val parts = ip.trim().split(".")
@@ -3267,6 +3645,7 @@ class NabzVpnService : VpnService() {
     private var dnsServer: String = "1.1.1.2"
     private var secondaryDnsServer: String = "1.0.0.2"
     private var tunnelMode: String = "dns-shield"
+    private var isFullVpnGateway: Boolean = false
     private var tunnelPath: String = "/"
     private var authUser: String = ""
     private var authSecret: String = ""
@@ -3281,9 +3660,10 @@ class NabzVpnService : VpnService() {
     private val consecutiveDnsFailures = AtomicInteger(0)
     @Volatile private var lastMeasuredPingMs: Int = 0
 
-    // Real byte counters
+    // Real byte & filter counters
     private val bytesSentTotal = AtomicLong(0L)
     private val bytesRecvTotal = AtomicLong(0L)
+    private val adsBlockedTotal = AtomicLong(0L)
     private val ipPacketId = AtomicInteger(100)
     private val tunWriteLock = Any()
 
@@ -3631,6 +4011,8 @@ class NabzVpnService : VpnService() {
             val pathCandidate = json.optString("dohPath", "/dns-query").trim()
             dohPath = if (pathCandidate.startsWith("/")) pathCandidate else "/dns-query"
             tunnelMode = json.optString("tunnelMode", "dns-shield").trim().ifBlank { "dns-shield" }
+            val declaredGateway = json.optBoolean("isFullVpnGateway", false)
+            isFullVpnGateway = declaredGateway && tunnelMode != "dns-shield" && tunnelMode != "hysteria-http"
             val tPath = json.optString("tunnelPath", "/").trim()
             tunnelPath = if (tPath.startsWith("/")) tPath else "/$tPath"
             authUser = json.optString("authUser", "")
@@ -3647,7 +4029,10 @@ class NabzVpnService : VpnService() {
                 serverIp = "1.1.1.2"
                 dnsServer = "1.1.1.2"
                 secondaryDnsServer = "1.0.0.2"
+                tunnelMode = "dns-shield"
+                isFullVpnGateway = false
             }
+            dnsCache.clear()
             liveServerId = serverId
             liveLogicalServerId = logicalServerId
             liveAutoSelectActive = autoSelectActive
@@ -3660,8 +4045,11 @@ class NabzVpnService : VpnService() {
             liveStrictEncryptedDns = strictEncryptedDns
             liveKillSwitchEnabled = killSwitchEnabled
             liveAutoReconnect = autoReconnectEnabled
+            liveAdBlockEnabled = adBlockEnabled
+            liveTunnelMode = tunnelMode
+            liveIsFullVpnGateway = isFullVpnGateway
             if (!liveZeroLogMode) {
-                Log.i(TAG, "Configured tunnel profile ($serverName, strictDns=$strictEncryptedDns, killSwitch=$killSwitchEnabled)")
+                Log.i(TAG, "Configured tunnel profile ($serverName, mode=$tunnelMode, adBlock=$adBlockEnabled, fullGateway=$isFullVpnGateway, strictDns=$strictEncryptedDns)")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse VPN config JSON: ${e.message}")
@@ -3716,8 +4104,14 @@ class NabzVpnService : VpnService() {
             }
             if (EXPECTED_SIGNING_CERT_SHA256.length == 64) {
                 val ownSha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val pkgInfo = packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                    @Suppress("DEPRECATION")
+                    val pkgInfo = packageManager.getPackageInfo(
+                        packageName,
+                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES or android.content.pm.PackageManager.GET_SIGNATURES
+                    )
                     val sigs = pkgInfo.signingInfo?.apkContentsSigners
+                        ?: pkgInfo.signingInfo?.signingCertificateHistory
+                        ?: @Suppress("DEPRECATION") pkgInfo.signatures
                     if (sigs != null && sigs.isNotEmpty()) {
                         MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
                             .joinToString("") { "%02x".format(Locale.US, it) }
@@ -3876,6 +4270,11 @@ class NabzVpnService : VpnService() {
             consecutiveDnsFailures.set(0)
 
             val t0 = System.currentTimeMillis()
+            if ((tunnelMode == "vless-ws-tls" || tunnelMode == "vless-tls" || tunnelMode == "trojan-tls") && authSecret.isBlank()) {
+                lastFailureReason = "$serverName requires gateway authentication credentials."
+                verified = false
+                break
+            }
             if (tunnelMode == "socks5" || tunnelMode == "http-connect") {
                 val probeSock = Socket()
                 var probeOk = false
@@ -3901,8 +4300,8 @@ class NabzVpnService : VpnService() {
                 if (probeOk) {
                     lastMeasuredPingMs = maxOf(1, (System.currentTimeMillis() - t0).toInt())
                     livePingMs = lastMeasuredPingMs
-                    liveTlsProtocol = "Protected Tunnel"
-                    liveCipherSuite = "Protected"
+                    liveTlsProtocol = if (tunnelMode == "socks5") "SOCKS5 Tunnel" else "HTTP CONNECT"
+                    liveCipherSuite = "Unencrypted Relay"
                     liveServerVerified = true
                     verified = true
                     break
@@ -3928,7 +4327,7 @@ class NabzVpnService : VpnService() {
         if (!verified) {
             if (connectionGeneration.get() == myGen) {
                 Log.w(TAG, "Connection unsuccessful after $maxAttempts attempts: $lastFailureReason")
-                broadcastState("DISCONNECTED", "")
+                broadcastState("DISCONNECTED", lastFailureReason)
                 stopForegroundCompat()
                 stopSelf()
             }
@@ -3967,7 +4366,7 @@ class NabzVpnService : VpnService() {
                 Log.e(TAG, "VpnService.Builder.establish() returned null.")
                 if (connectionGeneration.get() == myGen) {
                     wasConnectedInSession = false
-                    broadcastState("DISCONNECTED", "")
+                    broadcastState("DISCONNECTED", "Android refused to establish TUN interface.")
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -3993,11 +4392,15 @@ class NabzVpnService : VpnService() {
             wasConnectedInSession = true
             bytesSentTotal.set(0L)
             bytesRecvTotal.set(0L)
+            adsBlockedTotal.set(0L)
+            liveAdsBlockedCount = 0L
+            liveAdBlockEnabled = adBlockEnabled
             liveConnectedSinceMs = System.currentTimeMillis()
             broadcastState("CONNECTED")
             startTelemetryLoop()
 
-            val notification = createNotification("NABZ TUNNEL VPN", "Connected to $serverName")
+            val activeDesc = if (adBlockEnabled) "Connected to $serverName • Ad-Block ON" else "Connected to $serverName"
+            val notification = createNotification("NABZ TUNNEL VPN", activeDesc)
             val notificationManager = getSystemService(NotificationManager::class.java)
             notificationManager?.notify(NOTIFICATION_ID, notification)
 
@@ -4008,9 +4411,13 @@ class NabzVpnService : VpnService() {
             Log.e(TAG, "Tunnel execution error: ${e.message}", e)
         } finally {
             if (connectionGeneration.get() == myGen) {
+                val hadSession = wasConnectedInSession
                 wasConnectedInSession = false
                 cleanupSocketsAndInterface()
                 broadcastState("DISCONNECTED")
+                if (hadSession) {
+                    NabzHotshareService.onVpnDropped(this@NabzVpnService)
+                }
             }
         }
     }
@@ -4142,21 +4549,15 @@ class NabzVpnService : VpnService() {
 
     private fun isBlockedAdDomain(domain: String?): Boolean {
         if (domain.isNullOrBlank()) return false
-        val blocked = listOf(
-            "doubleclick.net",
-            "googleads.g.doubleclick.net",
-            "pubads.g.doubleclick.net",
-            "adclick.g.doubleclick.net",
-            "static.doubleclick.net",
-            "pagead2.googlesyndication.com",
-            "tpc.googlesyndication.com",
-            "adservice.google.com",
-            "ads.youtube.com",
-            "s0.2mdn.net",
-            "fundingchoicesmessages.google.com",
-            "app-measurement.com"
-        )
-        return blocked.any { domain == it || domain.endsWith(".$it") }
+        var cur = domain.trim().lowercase(Locale.US).trimEnd('.')
+        var depth = 0
+        while (cur.isNotEmpty() && depth++ < 16) {
+            if (AD_BLOCK_DOMAINS.contains(cur)) return true
+            val dot = cur.indexOf('.')
+            if (dot < 0 || dot + 1 >= cur.length) break
+            cur = cur.substring(dot + 1)
+        }
+        return false
     }
 
     private fun buildBlockedDnsReply(query: ByteArray): ByteArray? {
@@ -4496,13 +4897,14 @@ class NabzVpnService : VpnService() {
 
     private fun resolveDnsWire(dnsQuery: ByteArray): ByteArray? {
         if (dnsQuery.size < 12) return null
+        val queryDomain = extractDnsDomainName(dnsQuery)
+        if (adBlockEnabled && isBlockedAdDomain(queryDomain)) {
+            liveAdsBlockedCount = adsBlockedTotal.incrementAndGet()
+            return buildBlockedDnsReply(dnsQuery)
+        }
         // Return clean empty NOERROR for AAAA queries so apps connect immediately via IPv4 TUN without IPv6 leaks
         if (extractDnsQtype(dnsQuery) == 28) {
             return buildEmptyNoErrorDnsReply(dnsQuery)
-        }
-        val queryDomain = extractDnsDomainName(dnsQuery)
-        if (adBlockEnabled && isBlockedAdDomain(queryDomain)) {
-            return buildBlockedDnsReply(dnsQuery)
         }
         val cacheKey = extractDnsCacheKey(dnsQuery)
         if (cacheKey != null) {
@@ -4517,8 +4919,13 @@ class NabzVpnService : VpnService() {
         }
 
         val encryptedFallback = {
-            resolveViaDoh("1.1.1.2", "security.cloudflare-dns.com", "/dns-query", dnsQuery)
-                ?: resolveViaDot("9.9.9.9", "dns.quad9.net", dnsQuery)
+            if (adBlockEnabled) {
+                resolveViaDoh("94.140.14.14", "dns.adguard-dns.com", "/dns-query", dnsQuery)
+                    ?: resolveViaDoh("76.76.2.2", "freedns.controld.com", "/p2", dnsQuery)
+            } else {
+                resolveViaDoh("1.1.1.2", "security.cloudflare-dns.com", "/dns-query", dnsQuery)
+                    ?: resolveViaDot("9.9.9.9", "dns.quad9.net", dnsQuery)
+            }
         }
 
         var answer: ByteArray? = when (dnsServer) {
@@ -4528,7 +4935,9 @@ class NabzVpnService : VpnService() {
                 ?: encryptedFallback()
             "1.1.1.1", "1.0.0.1" -> resolveViaDoh(dnsServer, "one.one.one.one", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
-            "194.242.2.2", "194.242.2.3" -> resolveViaDoh(dnsServer, "dns.mullvad.net", "/dns-query", dnsQuery)
+            "194.242.2.2" -> resolveViaDoh("194.242.2.2", "dns.mullvad.net", "/dns-query", dnsQuery)
+                ?: encryptedFallback()
+            "194.242.2.3" -> resolveViaDoh("194.242.2.3", "adblock.dns.mullvad.net", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
             "45.90.28.0", "45.90.30.0" -> resolveViaDoh(dnsServer, "dns.nextdns.io", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
@@ -4538,9 +4947,9 @@ class NabzVpnService : VpnService() {
                 ?: encryptedFallback()
             "94.140.14.15", "94.140.15.16" -> resolveViaDoh(dnsServer, "family.adguard-dns.com", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
-            "76.76.2.1" -> resolveViaDoh("76.76.2.1", "freedns.controld.com", "/p1", dnsQuery)
+            "76.76.2.1", "76.76.10.1" -> resolveViaDoh(dnsServer, "freedns.controld.com", "/p1", dnsQuery)
                 ?: encryptedFallback()
-            "76.76.2.2" -> resolveViaDoh("76.76.2.2", "freedns.controld.com", "/p2", dnsQuery)
+            "76.76.2.2", "76.76.10.2" -> resolveViaDoh(dnsServer, "freedns.controld.com", "/p2", dnsQuery)
                 ?: encryptedFallback()
             "208.67.222.222", "208.67.220.220" -> resolveViaDoh(dnsServer, "doh.opendns.com", "/dns-query", dnsQuery)
                 ?: encryptedFallback()
@@ -4564,10 +4973,11 @@ class NabzVpnService : VpnService() {
             }
         } else {
             val fails = consecutiveDnsFailures.incrementAndGet()
-            if (fails >= 3 && dnsServer != "1.1.1.2" && dnsServer != "9.9.9.9") {
-                Log.w(TAG, "Primary resolver failed $fails times; switching to backup resolver.")
-                dnsServer = "1.1.1.2"
-                liveDns = "1.1.1.2"
+            val backupDns = if (adBlockEnabled) "94.140.14.14" else "1.1.1.2"
+            if (fails >= 3 && dnsServer != backupDns && dnsServer != "9.9.9.9") {
+                Log.w(TAG, "Primary resolver failed $fails times; switching to backup resolver ($backupDns).")
+                dnsServer = backupDns
+                liveDns = backupDns
                 consecutiveDnsFailures.set(0)
             }
         }
@@ -4584,6 +4994,10 @@ class NabzVpnService : VpnService() {
             val dPort = ((buffer[42].toInt() and 0xFF) shl 8) or (buffer[43].toInt() and 0xFF)
             if (dPort == 53 && length > 48) {
                 val q = buffer.copyOfRange(48, length)
+                val qDomain = extractDnsDomainName(q)
+                if (adBlockEnabled && isBlockedAdDomain(qDomain)) {
+                    liveAdsBlockedCount = adsBlockedTotal.incrementAndGet()
+                }
                 val replyDns = buildEmptyNoErrorDnsReply(q) ?: return
                 val udpLen = 8 + replyDns.size
                 val totalLen = 40 + udpLen
@@ -4698,8 +5112,8 @@ class NabzVpnService : VpnService() {
             return
         }
 
-        // Drop UDP:443 QUIC when tunneling via proxy relay or Ad-Shield so apps cleanly use TCP:443 HTTPS
-        if (dstPort == 443 && (blockQuicEnabled || (tunnelMode != "dns-shield" && tunnelMode != "hysteria-http"))) {
+        // Drop UDP:443 QUIC when tunneling via proxy relay or Ad-Block so apps cleanly use TCP:443 + DNS sinkhole
+        if (dstPort == 443 && (blockQuicEnabled || adBlockEnabled || (tunnelMode != "dns-shield" && tunnelMode != "hysteria-http"))) {
             return
         }
 
@@ -5193,9 +5607,19 @@ class NabzVpnService : VpnService() {
         }
     }
 
-    private fun openUpstreamTcp(dstAddr: InetAddress, dstPort: Int): UpstreamTcpConn {
+    fun openUpstreamConnForBridge(dstAddr: InetAddress, dstPort: Int, bridgeDomain: String?): UpstreamTcpConn? {
+        if (!isRunning || !isFullVpnGateway) return null
+        return try {
+            openUpstreamTcp(dstAddr, dstPort, bridgeDomain)
+        } catch (e: Exception) {
+            Log.w(TAG, "Bridge tunnel dial failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun openUpstreamTcp(dstAddr: InetAddress, dstPort: Int, overrideDomain: String? = null): UpstreamTcpConn {
         val targetIpStr = dstAddr.hostAddress ?: ""
-        val targetDomain = ipToDomainMap[targetIpStr]
+        val targetDomain = overrideDomain ?: ipToDomainMap[targetIpStr]
         val mode = tunnelMode
         if (mode == "dns-shield" || mode == "hysteria-http" || (mode == "hysteria2" && authSecret.isBlank())) {
             val sock = Socket()
@@ -5788,7 +6212,9 @@ class NabzVpnService : VpnService() {
             }
         } catch (_: Exception) {}
         liveState = "DISCONNECTED"
+        liveIsFullVpnGateway = false
         liveConnectedSinceMs = 0L
+        NabzHotshareService.onVpnDropped(this)
         super.onDestroy()
     }
 
@@ -6035,6 +6461,7 @@ class NabzHotshareService : Service() {
         fun getStatusJson(ctx: Context): JSONObject {
             liveGatewayIp = detectHotspotIp()
             val vpnConnected = NabzVpnService.liveState == "CONNECTED"
+            val viaFullVpnTunnel = vpnConnected && NabzVpnService.liveIsFullVpnGateway
             val uptime = if (isRunning && liveStartedAtMs > 0L) maxOf(0L, (System.currentTimeMillis() - liveStartedAtMs) / 1000L) else 0L
             val clientArray = JSONArray()
             val now = System.currentTimeMillis()
@@ -6057,6 +6484,8 @@ class NabzHotshareService : Service() {
                 put("socks5Port", liveSocks5Port)
                 put("authEnabled", liveAuthEnabled)
                 put("viaVpnDns", vpnConnected)
+                put("viaFullVpnTunnel", viaFullVpnTunnel)
+                put("vpnTunnelMode", NabzVpnService.liveTunnelMode)
                 put("vpnConnected", vpnConnected)
                 put("stopOnVpnDrop", liveStopOnVpnDrop)
                 put("activeClients", activeClients.size)
@@ -6066,7 +6495,7 @@ class NabzHotshareService : Service() {
                 put("uptimeSec", uptime)
                 put("clients", clientArray)
                 if (liveError.isNotEmpty()) put("error", liveError) else put("error", JSONObject.NULL)
-                put("limitationNote", "Android routes hotspot clients through HTTP/SOCKS5 proxy settings on unrooted devices; domain lookups resolve over NABZ encrypted DoH/DoT DNS when VPN is active.")
+                put("limitationNote", "Android unrooted hotspots do not share the TUN interface directly; tethered devices must enter HTTP or SOCKS5 proxy settings manually. DNS queries use NABZ DoH/DoT when VPN is active, and TCP chains through a Full VPN Gateway only when a provisioned gateway node is connected.")
             }
         }
     }
@@ -6259,7 +6688,14 @@ class NabzHotshareService : Service() {
         return v4
     }
 
-    private fun openUpstreamSocket(targetAddr: InetAddress, targetPort: Int): Socket {
+    private fun openUpstreamConn(targetAddr: InetAddress, targetPort: Int, targetHost: String): NabzVpnService.UpstreamTcpConn {
+        if (NabzVpnService.liveState == "CONNECTED" && NabzVpnService.liveIsFullVpnGateway) {
+            val bridged = NabzVpnService.activeInstance?.openUpstreamConnForBridge(targetAddr, targetPort, targetHost)
+            if (bridged != null) {
+                return bridged
+            }
+            throw IllegalStateException("Full VPN Gateway upstream tunnel unavailable")
+        }
         val sock = Socket()
         try {
             NabzVpnService.livePhysicalNetwork?.bindSocket(sock)
@@ -6267,7 +6703,7 @@ class NabzHotshareService : Service() {
         sock.tcpNoDelay = true
         sock.connect(InetSocketAddress(targetAddr, targetPort), 9000)
         sock.soTimeout = 120000
-        return sock
+        return NabzVpnService.DirectSocketTcpConn(sock)
     }
 
     private fun constantTimeEquals(a: String, b: String): Boolean {
@@ -6331,7 +6767,7 @@ class NabzHotshareService : Service() {
     }
 
     private fun handleHttpClient(clientSock: Socket) {
-        var upstream: Socket? = null
+        var upstream: NabzVpnService.UpstreamTcpConn? = null
         val cid = "H-${clientIdSeq.getAndIncrement()}"
         val clientIp = clientSock.inetAddress?.hostAddress ?: "unknown"
         try {
@@ -6377,14 +6813,12 @@ class NabzHotshareService : Service() {
             if (targetPort !in 1..65535 || targetHost.isEmpty()) return
 
             val targetAddr = resolveTargetIpv4(targetHost)
-            upstream = openUpstreamSocket(targetAddr, targetPort)
+            val uConn = openUpstreamConn(targetAddr, targetPort, targetHost)
+            upstream = uConn
 
             val info = ClientInfo(cid, clientIp, "HTTP", targetHost, System.currentTimeMillis())
             activeClients[cid] = info
             totalConnections.incrementAndGet()
-
-            val uin = upstream.getInputStream()
-            val uout = upstream.getOutputStream()
 
             if (method == "CONNECT") {
                 cout.write("HTTP/1.1 200 Connection Established\\r\\n\\r\\n".toByteArray(StandardCharsets.US_ASCII))
@@ -6399,11 +6833,12 @@ class NabzHotshareService : Service() {
                     }
                 }
                 rebuilt.append("Connection: close\\r\\n\\r\\n")
-                uout.write(rebuilt.toString().toByteArray(StandardCharsets.US_ASCII))
-                uout.flush()
+                val hdrBytes = rebuilt.toString().toByteArray(StandardCharsets.US_ASCII)
+                uConn.write(hdrBytes, 0, hdrBytes.size)
+                uConn.flush()
             }
 
-            relayBidirectional(clientSock, upstream, cin, cout, uin, uout, info)
+            relayBidirectional(clientSock, uConn, cin, cout, info)
         } catch (_: Exception) {
             try {
                 clientSock.getOutputStream().write("HTTP/1.1 502 Bad Gateway\\r\\nConnection: close\\r\\n\\r\\n".toByteArray(StandardCharsets.US_ASCII))
@@ -6427,7 +6862,7 @@ class NabzHotshareService : Service() {
     }
 
     private fun handleSocks5Client(clientSock: Socket) {
-        var upstream: Socket? = null
+        var upstream: NabzVpnService.UpstreamTcpConn? = null
         val cid = "S-${clientIdSeq.getAndIncrement()}"
         val clientIp = clientSock.inetAddress?.hostAddress ?: "unknown"
         try {
@@ -6495,7 +6930,8 @@ class NabzHotshareService : Service() {
             if (targetPort !in 1..65535) return
 
             val targetAddr = resolveTargetIpv4(targetHost)
-            upstream = openUpstreamSocket(targetAddr, targetPort)
+            val uConn = openUpstreamConn(targetAddr, targetPort, targetHost)
+            upstream = uConn
 
             val info = ClientInfo(cid, clientIp, "SOCKS5", targetHost, System.currentTimeMillis())
             activeClients[cid] = info
@@ -6504,7 +6940,7 @@ class NabzHotshareService : Service() {
             cout.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
             cout.flush()
 
-            relayBidirectional(clientSock, upstream, cin, cout, upstream.getInputStream(), upstream.getOutputStream(), info)
+            relayBidirectional(clientSock, uConn, cin, cout, info)
         } catch (_: Exception) {
             try {
                 clientSock.getOutputStream().write(byteArrayOf(0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
@@ -6518,11 +6954,9 @@ class NabzHotshareService : Service() {
 
     private fun relayBidirectional(
         clientSock: Socket,
-        upstreamSock: Socket,
+        upstreamConn: NabzVpnService.UpstreamTcpConn,
         cin: InputStream,
         cout: OutputStream,
-        uin: InputStream,
-        uout: OutputStream,
         info: ClientInfo
     ) {
         val upThread = Thread {
@@ -6531,20 +6965,20 @@ class NabzHotshareService : Service() {
                 while (isRunning) {
                     val n = cin.read(buf)
                     if (n <= 0) break
-                    uout.write(buf, 0, n)
-                    uout.flush()
+                    upstreamConn.write(buf, 0, n)
+                    upstreamConn.flush()
                     bytesUp.addAndGet(n.toLong())
                     info.bytesUp.addAndGet(n.toLong())
                 }
             } catch (_: Exception) {}
-            try { upstreamSock.shutdownOutput() } catch (_: Exception) {}
+            try { upstreamConn.shutdownOutput() } catch (_: Exception) {}
         }
         upThread.start()
 
         val buf = ByteArray(16384)
         try {
             while (isRunning) {
-                val n = uin.read(buf)
+                val n = upstreamConn.read(buf)
                 if (n <= 0) break
                 cout.write(buf, 0, n)
                 cout.flush()

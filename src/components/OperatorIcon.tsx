@@ -303,6 +303,41 @@ const VectorFlag: React.FC<{ countryCode?: string; flag?: string; sizeClass: str
     );
   }
 
+  if (code === 'CH') {
+    return (
+      <div
+        className={`${sizeClass} rounded-sm overflow-hidden border border-slate-200 shadow-xs shrink-0`}
+        aria-label="Switzerland Flag"
+      >
+        <svg viewBox="0 0 36 26" className="w-full h-full block">
+          <rect width="36" height="26" fill="#d52b1e" />
+          <rect x="15.5" y="5" width="5" height="16" fill="#ffffff" />
+          <rect x="10" y="10.5" width="16" height="5" fill="#ffffff" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (code === 'ZA') {
+    return (
+      <div
+        className={`${sizeClass} rounded-sm overflow-hidden border border-slate-200 shadow-xs shrink-0`}
+        aria-label="South Africa Flag"
+      >
+        <svg viewBox="0 0 36 26" className="w-full h-full block">
+          <rect width="36" height="13" fill="#e03c31" />
+          <rect y="13" width="36" height="13" fill="#001489" />
+          <polygon points="0,0 16,13 0,26" fill="#007749" />
+          <polygon points="0,3 12.5,13 0,23" fill="#ffb81c" />
+          <polygon points="0,5 10,13 0,21" fill="#000000" />
+          <rect x="14" y="10.5" width="22" height="5" fill="#007749" />
+          <rect x="15" y="9" width="21" height="1.5" fill="#ffffff" />
+          <rect x="15" y="15.5" width="21" height="1.5" fill="#ffffff" />
+        </svg>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`${sizeClass} rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-lg shrink-0`}

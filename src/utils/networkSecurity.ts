@@ -576,6 +576,18 @@ export function buildVerifiedConfigBundle(
   };
 }
 
+const ALLOWED_CONFIG_TUNNEL_MODES = new Set([
+  'dns-shield',
+  'hysteria-http',
+  'hysteria2',
+  'vless-ws-tls',
+  'vless-tls',
+  'trojan-tls',
+  'socks5',
+  'http-connect',
+  'openvpn',
+]);
+
 export function validateConfigBundle(
   raw: unknown
 ): { ok: true; bundle: import('../types/vpn').ConfigBundlePayload } | { ok: false; error: string } {
@@ -602,32 +614,53 @@ export function validateConfigBundle(
     return { ok: false, error: 'Profile list missing or out of bounds' };
   }
 
+  const seenServerIds = new Set<string>();
   for (const s of obj.servers) {
     if (!s || typeof s !== 'object') return { ok: false, error: 'Malformed server entry' };
     const srv = s as Record<string, unknown>;
-    if (typeof srv.id !== 'string' || !srv.id.trim() || typeof srv.name !== 'string' || !srv.name.trim()) {
+    const srvId = typeof srv.id === 'string' ? srv.id.trim() : '';
+    if (!srvId || typeof srv.name !== 'string' || !srv.name.trim()) {
       return { ok: false, error: 'Server entry missing id or name' };
+    }
+    if (seenServerIds.has(srvId)) {
+      return { ok: false, error: `Duplicate server ID in bundle: ${srvId}` };
+    }
+    seenServerIds.add(srvId);
+    if (typeof srv.tunnelMode === 'string' && srv.tunnelMode.trim() && !ALLOWED_CONFIG_TUNNEL_MODES.has(srv.tunnelMode.trim())) {
+      return { ok: false, error: `Unsupported protocol mode in server ${srvId}` };
     }
     const provisioned = Boolean(srv.provisioned);
     const ip = typeof srv.ip === 'string' ? srv.ip.trim() : '';
     const port = Number(srv.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      return { ok: false, error: `Invalid port in server ${srv.id}` };
+      return { ok: false, error: `Invalid port in server ${srvId}` };
     }
     if (provisioned && (!ip || net.isIP(ip) === 0 || isPrivateOrReservedIp(ip))) {
-      return { ok: false, error: `Blocked private or invalid public IP in server ${srv.id}` };
+      return { ok: false, error: `Blocked private or invalid public IP in server ${srvId}` };
+    }
+    if (srv.dns && typeof srv.dns === 'string' && net.isIP(srv.dns) !== 0 && isPrivateOrReservedIp(srv.dns)) {
+      return { ok: false, error: `Blocked private DNS IP in server ${srvId}` };
     }
   }
 
+  const seenPayloadIds = new Set<string>();
   for (const p of obj.payloads) {
     if (!p || typeof p !== 'object') return { ok: false, error: 'Malformed profile entry' };
     const pld = p as Record<string, unknown>;
-    if (typeof pld.id !== 'string' || !pld.id.trim() || typeof pld.name !== 'string' || !pld.name.trim()) {
+    const pid = typeof pld.id === 'string' ? pld.id.trim() : '';
+    if (!pid || typeof pld.name !== 'string' || !pld.name.trim()) {
       return { ok: false, error: 'Profile entry missing id or name' };
     }
+    if (seenPayloadIds.has(pid)) {
+      return { ok: false, error: `Duplicate profile ID in bundle: ${pid}` };
+    }
+    seenPayloadIds.add(pid);
     const port = Number(pld.recommendedPort);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      return { ok: false, error: `Invalid recommendedPort in profile ${pld.id}` };
+      return { ok: false, error: `Invalid recommendedPort in profile ${pid}` };
+    }
+    if (pld.dnsIp && typeof pld.dnsIp === 'string' && net.isIP(pld.dnsIp) !== 0 && isPrivateOrReservedIp(pld.dnsIp)) {
+      return { ok: false, error: `Blocked private DNS IP in profile ${pid}` };
     }
   }
 

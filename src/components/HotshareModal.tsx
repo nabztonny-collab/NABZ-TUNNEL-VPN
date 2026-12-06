@@ -6,6 +6,7 @@ interface HotshareModalProps {
   isOpen: boolean;
   onClose: () => void;
   isVpnConnected: boolean;
+  isFullVpnGateway?: boolean;
   onOpenAppleSetup?: () => void;
 }
 
@@ -16,10 +17,19 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatDurationSec(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export const HotshareModal: React.FC<HotshareModalProps> = ({
   isOpen,
   onClose,
   isVpnConnected,
+  isFullVpnGateway = false,
   onOpenAppleSetup,
 }) => {
   const [httpPort, setHttpPort] = useState<string>('8080');
@@ -39,6 +49,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
     socks5Port: 1080,
     authEnabled: false,
     viaVpnDns: isVpnConnected,
+    viaFullVpnTunnel: isVpnConnected && isFullVpnGateway,
     vpnConnected: isVpnConnected,
     stopOnVpnDrop: true,
     activeClients: 0,
@@ -96,7 +107,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
     if (!hasNativeHotshare) {
       setShowProxyDetails(true);
       setActionError(
-        'Real Hotspot Tether sockets (HTTP :8080 / SOCKS5 :1080) run inside the installed NABZ TUNNEL VPN Android APK, not inside a desktop/web browser tab.'
+        'Real Hotspot Tether sockets (HTTP :8080 / SOCKS5 :1080) run inside the installed NABZ TUNNEL VPN Android APK, not inside a web browser tab.'
       );
       return;
     }
@@ -129,10 +140,15 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
     }
   };
 
+  const vpnActive = isVpnConnected || status.vpnConnected;
+  const fullVpnProtected = Boolean(status.viaFullVpnTunnel || (vpnActive && isFullVpnGateway));
+
   const activeBannerText = status.running
-    ? isVpnConnected || status.vpnConnected
-      ? 'You are Sharing VPN Internet !!'
-      : 'Proxy Active — Connect VPN to Tunnel Traffic'
+    ? fullVpnProtected
+      ? 'Protection active: Hotspot Routed via VPN Gateway'
+      : vpnActive
+      ? 'Proxy Active — DNS Shield Only (Direct Device IP)'
+      : 'Proxy Active — Protection unavailable (VPN Off)'
     : 'Hotspot Tether Ready — Toggle to Share';
 
   return (
@@ -153,12 +169,14 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3 max-w-lg mx-auto w-full">
         {/* Status Banner */}
-        <div className="bg-white rounded-lg border border-slate-200 shadow-xs p-3.5 text-center">
+        <div className="bg-white rounded-lg border border-slate-200 shadow-xs p-3.5 text-center space-y-1">
           <p
-            className={`text-base font-extrabold italic ${
+            className={`text-sm font-extrabold ${
               status.running
-                ? isVpnConnected || status.vpnConnected
+                ? fullVpnProtected
                   ? 'text-[#16a34a]'
+                  : vpnActive
+                  ? 'text-sky-700'
                   : 'text-amber-600'
                 : 'text-slate-600'
             }`}
@@ -166,10 +184,25 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
             {activeBannerText}
           </p>
           {status.running && (
-            <p className="text-[11px] font-mono text-slate-600 mt-1">
-              {status.gatewayIp}:{status.httpPort} &bull; Clients: {status.activeClients} &bull; ↑{' '}
-              {formatBytes(status.bytesUp)} / ↓ {formatBytes(status.bytesDown)}
-            </p>
+            <>
+              <p className="text-[11px] font-mono text-slate-600">
+                {status.gatewayIp}:{status.httpPort} &bull; Clients: {status.activeClients} &bull;{' '}
+                {formatDurationSec(status.uptimeSec)} &bull; ↑ {formatBytes(status.bytesUp)} / ↓{' '}
+                {formatBytes(status.bytesDown)}
+              </p>
+              {status.clients && status.clients.length > 0 && (
+                <p className="text-[10px] font-mono text-slate-500 truncate">
+                  Devices: {status.clients.join(', ')}
+                </p>
+              )}
+              {!fullVpnProtected && (
+                <p className="text-[11px] text-amber-800 font-medium pt-0.5">
+                  {vpnActive
+                    ? 'Connected endpoint is an Encrypted DNS Shield: DNS lookups are protected, while proxied traffic exits via your phone IP unless a Full VPN Gateway is connected.'
+                    : 'Connect a provisioned Full VPN Gateway before relying on hotspot proxy privacy.'}
+                </p>
+              )}
+            </>
           )}
         </div>
 
@@ -217,7 +250,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
             <li>1. Connect NABZ TUNNEL VPN on this host phone first.</li>
             <li>2. Tap HOTSPOT SETTING and turn on Wi-Fi Hotspot (or USB Tether), then toggle the switch above to green (ON).</li>
             <li>3. Connect your PC or other phone to the hotspot Wi-Fi.</li>
-            <li>4. Open Wi-Fi / Network Proxy Settings on the PC or client device.</li>
+            <li>4. Open Wi-Fi / Network Proxy Settings on the PC or client device (required because standard Android blocks transparent hotspot tethering).</li>
             <li>
               5. Set Manual Proxy to:{' '}
               <button
@@ -228,11 +261,11 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                 {status.gatewayIp}:{status.httpPort} (Click Here)
               </button>
             </li>
-            <li>6. Save settings and browse securely through the phone&apos;s VPN.</li>
+            <li>6. Save settings to browse through the active NABZ proxy.</li>
           </ol>
 
-          <p className="pt-2 text-sm sm:text-[15px] font-medium text-slate-700">
-            You can now enjoy the VPN connection on your PC or secondary device!
+          <p className="pt-2 text-xs font-medium text-slate-600">
+            Note: Full VPN IP masking for tethered devices requires an active Full VPN Gateway; DNS Shield mode protects DNS queries via DoH/DoT.
           </p>
         </div>
 
@@ -248,7 +281,9 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                   status.running ? 'text-emerald-700' : 'text-slate-500'
                 }`}
               >
-                {status.running ? `LIVE • Clients: ${status.activeClients}` : 'STANDBY'}
+                {status.running
+                  ? `LIVE • ${formatDurationSec(status.uptimeSec)} • Clients: ${status.activeClients}`
+                  : 'STANDBY'}
               </span>
             </div>
 

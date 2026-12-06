@@ -76,24 +76,30 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
   const runPrivacyAudit = async () => {
     setAuditing(true);
     setAuditIndicators([
-      { key: 'encryption', label: 'VPN Encryption', status: 'Checking', detail: 'Inspecting cipher suite...' },
-      { key: 'dns', label: 'DNS Protection', status: 'Checking', detail: 'Checking encrypted DoH/DoT status...' },
-      { key: 'ipv4', label: 'IPv4 Protection', status: 'Checking', detail: 'Verifying IPv4 route encapsulation...' },
-      { key: 'ipv6', label: 'IPv6 Protection', status: 'Checking', detail: 'Checking IPv6 sinkhole status...' },
-      { key: 'killSwitch', label: 'Kill Switch', status: 'Checking', detail: 'Checking drop-on-loss state...' },
-      { key: 'serverAuth', label: 'Server Authentication', status: 'Checking', detail: 'Validating X.509 cert chain...' },
-      { key: 'connection', label: 'Connection Security', status: 'Checking', detail: 'Verifying strict TLS policy...' },
-      { key: 'privacyMode', label: 'Privacy Mode', status: 'Checking', detail: 'Inspecting zero-log policy...' },
+      { key: 'encryption', label: 'TLS / Encryption', status: 'Checking', detail: 'Inspecting cipher suite...' },
+      { key: 'dns', label: 'DNS Protection (DoH/DoT)', status: 'Checking', detail: 'Verifying encrypted resolver...' },
+      { key: 'ipv4', label: 'IPv4 Protection', status: 'Checking', detail: 'Checking IPv4 routing state...' },
+      { key: 'ipv6', label: 'IPv6 Protection', status: 'Checking', detail: 'Checking IPv6 sinkhole state...' },
+      { key: 'killSwitch', label: 'Kill Switch', status: 'Checking', detail: 'Checking drop-on-loss enforcement...' },
+      { key: 'serverAuth', label: 'Server Authentication', status: 'Checking', detail: 'Validating X.509 certificate chain...' },
+      { key: 'configIntegrity', label: 'Config Security', status: 'Checking', detail: 'Verifying config integrity...' },
+      { key: 'privacyMode', label: 'On-Device Logs', status: 'Checking', detail: 'Checking volatile logging policy...' },
     ]);
 
     try {
-      let tlsProto = 'TLSv1.3';
-      let cipher = 'AEAD';
+      let tlsProto = 'Unknown';
+      let cipher = 'Unknown';
       let certSha = '';
       let verified = false;
-      let dohActive = isConnected;
-      let ipv6Sinkhole = isConnected;
+      let dohWorking = false;
+      let dohActive = false;
+      let ipv6Sinkhole = false;
       let lockdownState = 'UNKNOWN';
+      let isFullGateway = Boolean(selectedServer.isFullVpnGateway);
+      let configVerified = true;
+      let adBlockActive = Boolean(selectedServer.adBlockEnabled);
+      let adBlockVerified = false;
+      let adsBlockedCount = 0;
 
       if (isNativeApk && typeof bridge?.runPrivacyAudit === 'function') {
         const res = await new Promise<any>((resolve) => {
@@ -114,24 +120,39 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           cipher = res.cipherSuite || cipher;
           certSha = res.serverCertSha256 || '';
           verified = Boolean(res.serverVerified);
-          dohActive = Boolean(res.dohResolutionActive) || Boolean(res.vpnConnected);
+          dohWorking = Boolean(res.dohWorking ?? res.dohResolutionActive);
+          dohActive = Boolean(res.dohResolutionActive);
           ipv6Sinkhole = Boolean(res.ipv6SinkholeActive);
           lockdownState = String(res.lockdownState || 'UNKNOWN');
+          adBlockActive = Boolean(res.adBlockEnabled);
+          adBlockVerified = Boolean(res.adBlockVerified);
+          adsBlockedCount = Number(res.adsBlockedCount) || 0;
+          if (typeof res.isFullVpnGateway === 'boolean') {
+            isFullGateway = res.isFullVpnGateway;
+          }
+          if (typeof res.configIntegrityVerified === 'boolean') {
+            configVerified = res.configIntegrityVerified;
+          }
         }
       } else {
-        const r = await fetch(
-          `/api/privacy/audit?ip=${encodeURIComponent(selectedServer.ip || '1.1.1.2')}&host=${encodeURIComponent(
-            selectedServer.host || 'security.cloudflare-dns.com'
-          )}&port=${selectedServer.port || 443}`,
-          { cache: 'no-store' }
-        );
-        if (r.ok) {
-          const d = await r.json();
-          tlsProto = d.tlsProtocol || tlsProto;
-          cipher = d.cipherSuite || cipher;
-          certSha = d.serverCertSha256 || '';
-          verified = Boolean(d.serverVerified);
-        }
+        try {
+          const r = await fetch(
+            `/api/privacy/audit?ip=${encodeURIComponent(selectedServer.ip || '1.1.1.2')}&host=${encodeURIComponent(
+              selectedServer.host || 'security.cloudflare-dns.com'
+            )}&port=${selectedServer.port || 443}`,
+            { cache: 'no-store' }
+          );
+          if (r.ok) {
+            const d = await r.json();
+            tlsProto = d.tlsProtocol || tlsProto;
+            cipher = d.cipherSuite || cipher;
+            certSha = d.serverCertSha256 || '';
+            verified = Boolean(d.serverVerified);
+            dohWorking = Boolean(d.dnsEndpointReachable);
+            dohActive = Boolean(isConnected && d.dnsEndpointReachable);
+            ipv6Sinkhole = Boolean(isConnected);
+          }
+        } catch {}
       }
 
       setAuditMeta({
@@ -144,61 +165,108 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
       setAuditIndicators([
         {
           key: 'encryption',
-          label: 'VPN Encryption',
-          status: verified && isConnected ? 'Protected' : verified ? 'Not Protected' : 'Verification Failed',
-          detail: isConnected ? `${tlsProto} Encrypted Shield Active` : `Ready (${tlsProto} • Connect tunnel to encrypt traffic)`,
+          label: 'TLS & Tunnel Encryption',
+          status:
+            isConnected && verified
+              ? isFullGateway
+                ? 'Protection active'
+                : 'DNS Shield Only'
+              : verified
+              ? 'Protection unavailable'
+              : 'Verification Failed',
+          detail:
+            isConnected && verified
+              ? isFullGateway
+                ? `${tlsProto} (${cipher}) tunneling traffic`
+                : `${tlsProto} (${cipher}) encrypting DNS queries only`
+              : verified
+              ? `Ready (${tlsProto}); connect to enable protection`
+              : 'TLS endpoint verification failed or unreachable',
         },
         {
           key: 'dns',
-          label: 'DNS Protection',
-          status: isConnected && dohActive ? 'Protected' : 'Not Protected',
-          detail: isConnected
-            ? 'Encrypted DNS shield active across all apps'
-            : 'Encrypted DNS shield engages automatically on connect',
+          label: 'DNS Protection (DoH/DoT)',
+          status:
+            isConnected && dohActive
+              ? 'Protection active'
+              : !isConnected && dohWorking
+              ? 'Protection unavailable'
+              : 'Verification Failed',
+          detail:
+            isConnected && dohActive
+              ? adBlockActive
+                ? adBlockVerified
+                  ? `Encrypted DoH/DoT + Ad-Block verified (${adsBlockedCount} blocked)`
+                  : 'Encrypted DoH/DoT resolving with active ad filtering'
+                : 'Encrypted DoH/DoT resolving device DNS inside TUN'
+              : dohWorking
+              ? 'Upstream encrypted DNS reachable; connect to enforce leak guard'
+              : 'Encrypted DNS health probe did not verify',
         },
         {
           key: 'ipv4',
-          label: 'IPv4 Protection',
-          status: isConnected ? 'Protected' : 'Not Protected',
-          detail: isConnected ? 'Device IPv4 traffic routed through protected tunnel' : 'Protected IPv4 tunnel route inactive',
+          label: 'IPv4 Exit Routing',
+          status: isConnected
+            ? isFullGateway
+              ? 'Protection active'
+              : 'DNS Shield Only'
+            : 'Protection unavailable',
+          detail: isConnected
+            ? isFullGateway
+              ? 'IPv4 traffic routed through external VPN gateway'
+              : 'DNS Shield mode: exit IP stays on ISP/carrier while DNS is encrypted'
+            : 'IPv4 traffic using direct network connection',
         },
         {
           key: 'ipv6',
-          label: 'IPv6 Protection',
-          status: isConnected && ipv6Sinkhole ? 'Protected' : 'Not Protected',
-          detail: isConnected ? 'IPv6 sinkhole guard preventing leaks' : 'IPv6 leak guard engages on connect',
+          label: 'IPv6 Leak Guard',
+          status: isConnected && ipv6Sinkhole ? 'Protection active' : 'Protection unavailable',
+          detail:
+            isConnected && ipv6Sinkhole
+              ? 'IPv6 sinkhole active on TUN interface to block dual-stack DNS leaks'
+              : 'IPv6 sinkhole inactive while disconnected',
         },
         {
           key: 'killSwitch',
           label: 'Kill Switch',
           status: killSwitchEnabled
             ? isNativeApk && lockdownState === 'REQUIRES_SETTINGS_CHECK'
-              ? 'Requires Permission'
-              : 'Protected'
-            : 'Not Protected',
+              ? 'DNS Shield Only'
+              : isConnected
+              ? 'Protection active'
+              : 'Protection unavailable'
+            : 'Protection unavailable',
           detail: killSwitchEnabled
             ? isNativeApk && lockdownState === 'REQUIRES_SETTINGS_CHECK'
-              ? 'In-app drop active; enable OS Always-On VPN for full lockdown'
-              : 'Drops packets on network loss & handoff'
-            : 'Disabled in preferences',
+              ? 'In-app drop guard active; enable OS Always-On VPN for system lockdown'
+              : isConnected
+              ? 'Strict disconnect/reconnect protection active'
+              : 'Enabled in preferences (activates on connect)'
+            : 'Disabled by user',
         },
         {
           key: 'serverAuth',
           label: 'Server Authentication',
-          status: verified ? 'Protected' : 'Verification Failed',
-          detail: verified ? 'Server identity & TLS certificate chain verified' : 'Endpoint certificate verification pending',
+          status: verified ? 'Protection active' : 'Verification Failed',
+          detail: verified
+            ? 'X.509 certificate & hostname verified'
+            : 'Certificate chain validation failed or offline',
         },
         {
-          key: 'connection',
-          label: 'Connection Security',
-          status: verified ? 'Protected' : 'Verification Failed',
-          detail: verified ? `Strict HTTPS hostname verification (${tlsProto})` : 'Strict TLS check did not pass',
+          key: 'configIntegrity',
+          label: 'Secure Config & Updates',
+          status: configVerified ? 'Protection active' : 'Verification Failed',
+          detail: configVerified
+            ? 'HTTPS download & SHA-256 verification active'
+            : 'Configuration integrity check flagged an error',
         },
         {
           key: 'privacyMode',
-          label: 'Privacy Mode',
-          status: zeroLogMode ? 'Protected' : 'Not Protected',
-          detail: zeroLogMode ? 'Zero-Log mode active; session logging disabled' : 'Diagnostic session logging enabled',
+          label: 'Local Privacy Mode',
+          status: zeroLogMode ? 'Protection active' : 'DNS Shield Only',
+          detail: zeroLogMode
+            ? 'Local in-app connection log disabled; third-party DNS providers have their own policies'
+            : 'Local volatile connection log enabled (not uploaded)',
         },
       ]);
     } finally {
@@ -211,7 +279,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
     setActiveView('overview');
     setMenuOpen(false);
     runPrivacyAudit();
-  }, [isOpen, isConnected]);
+  }, [isOpen, isConnected, selectedServer.id, killSwitchEnabled, zeroLogMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -229,7 +297,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
     }
   };
 
-  const isFullyProtected = isConnected && killSwitchEnabled;
+  const isFullGatewayActive = isConnected && Boolean(selectedServer.isFullVpnGateway);
+  const isDnsShieldActive = isConnected && !selectedServer.isFullVpnGateway;
+  const serverAuthVerified = auditMeta ? auditMeta.serverVerified : false;
+  const isFullyProtected = isFullGatewayActive && killSwitchEnabled && serverAuthVerified;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-center bg-[#031643]">
@@ -399,32 +470,38 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                     className={`text-lg font-extrabold leading-tight ${
                       !isConnected
                         ? 'text-rose-700'
-                        : isConnected && !killSwitchEnabled
-                        ? 'text-[#0369a1]'
-                        : 'text-[#067a32]'
+                        : isFullyProtected
+                        ? 'text-[#067a32]'
+                        : 'text-[#0369a1]'
                     }`}
                   >
-                    {isConnected
-                      ? killSwitchEnabled
-                        ? 'You are Protected'
-                        : 'Tunnel Active'
-                      : 'You are Not Protected'}
+                    {!isConnected
+                      ? 'Protection unavailable'
+                      : isFullyProtected
+                      ? 'Protection active'
+                      : isDnsShieldActive
+                      ? 'DNS Shield Active'
+                      : 'Tunnel Active (Partial)'}
                   </div>
                   <p
                     className={`text-xs font-semibold mt-0.5 leading-snug ${
                       !isConnected ? 'text-rose-800' : 'text-[#1e3a2f]'
                     }`}
                   >
-                    {isConnected
-                      ? 'Your connection is secure and private.'
-                      : 'Warning: Connect NABZ TUNNEL VPN to get protected.'}
+                    {!isConnected
+                      ? 'Warning: Connect NABZ TUNNEL VPN to activate protection.'
+                      : isFullGatewayActive
+                      ? serverAuthVerified
+                        ? 'Traffic encrypted and routed through verified VPN gateway.'
+                        : 'Gateway active; check TLS verification details below.'
+                      : 'DNS queries protected via DoH/DoT. Device exit IP remains direct (no VPN gateway).'}
                   </p>
                 </div>
               </div>
 
               {/* 2x2 Security Feature Grid */}
               <div className="grid grid-cols-2 gap-3">
-                {/* VPN Encryption */}
+                {/* TLS / Encryption */}
                 <button
                   type="button"
                   onClick={() => setActiveView('audit')}
@@ -435,30 +512,34 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-extrabold text-[#0d1b3e] leading-tight truncate">
-                      VPN Encryption
+                      TLS Encryption
                     </div>
                     <div className="text-[11px] font-bold text-[#0568e6] mt-0.5 truncate">
-                      {isConnected ? 'AES-256 Active' : 'Unencrypted'}
+                      {isConnected && serverAuthVerified
+                        ? `${auditMeta?.tlsProtocol || 'TLS 1.3'} Active`
+                        : isConnected
+                        ? 'Inspecting TLS...'
+                        : 'Unencrypted'}
                     </div>
                     <div
                       className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        isConnected
+                        isConnected && serverAuthVerified
                           ? 'bg-[#bbf7d0] text-[#066f2f]'
                           : 'bg-rose-100 text-rose-700'
                       }`}
                     >
                       <span
                         className={`w-3.5 h-3.5 rounded-full text-white inline-flex items-center justify-center ${
-                          isConnected ? 'bg-[#16a34a]' : 'bg-rose-600'
+                          isConnected && serverAuthVerified ? 'bg-[#16a34a]' : 'bg-rose-600'
                         }`}
                       >
-                        {isConnected ? (
+                        {isConnected && serverAuthVerified ? (
                           <Check className="w-2.5 h-2.5 stroke-[3]" />
                         ) : (
                           <AlertCircle className="w-2.5 h-2.5 stroke-[3]" />
                         )}
                       </span>
-                      <span>{isConnected ? 'Active' : 'Off'}</span>
+                      <span>{isConnected && serverAuthVerified ? 'Active' : 'Off'}</span>
                     </div>
                   </div>
                 </button>
@@ -485,7 +566,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                       DNS Protection
                     </div>
                     <div className="text-[11px] font-bold text-[#0568e6] mt-0.5 truncate">
-                      {isConnected ? 'DNS Guard Active' : 'Not Active'}
+                      {isConnected ? 'DoH / DoT Active' : 'Not Active'}
                     </div>
                     <div
                       className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
@@ -521,30 +602,44 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-extrabold text-[#0d1b3e] leading-tight truncate">
-                      IP Protection
+                      IP Masking
                     </div>
                     <div className="text-[11px] font-semibold text-[#1e293b] mt-0.5 truncate">
-                      {isConnected ? `Masked (${selectedServer.country || 'Protected Edge'})` : 'Real IP Visible'}
+                      {isFullGatewayActive
+                        ? `Gateway (${selectedServer.country})`
+                        : 'Direct ISP IP'}
                     </div>
                     <div
                       className={`mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        isConnected
+                        isFullGatewayActive
                           ? 'bg-[#bbf7d0] text-[#066f2f]'
+                          : isDnsShieldActive
+                          ? 'bg-sky-100 text-sky-800'
                           : 'bg-rose-100 text-rose-700'
                       }`}
                     >
                       <span
                         className={`w-3.5 h-3.5 rounded-full text-white inline-flex items-center justify-center ${
-                          isConnected ? 'bg-[#16a34a]' : 'bg-rose-600'
+                          isFullGatewayActive
+                            ? 'bg-[#16a34a]'
+                            : isDnsShieldActive
+                            ? 'bg-[#0284c7]'
+                            : 'bg-rose-600'
                         }`}
                       >
-                        {isConnected ? (
+                        {isFullGatewayActive ? (
                           <Check className="w-2.5 h-2.5 stroke-[3]" />
                         ) : (
                           <AlertCircle className="w-2.5 h-2.5 stroke-[3]" />
                         )}
                       </span>
-                      <span>{isConnected ? 'Safe' : 'Unprotected'}</span>
+                      <span>
+                        {isFullGatewayActive
+                          ? 'Masked'
+                          : isDnsShieldActive
+                          ? 'DNS Only'
+                          : 'Direct'}
+                      </span>
                     </div>
                   </div>
                 </button>
@@ -612,9 +707,11 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                     isConnected ? 'text-[#1b2c4e]' : 'text-amber-950'
                   }`}
                 >
-                  {isConnected
-                    ? 'Your data is encrypted, your DNS is protected, and your real IP is hidden.'
-                    : 'Your device is currently unprotected. Tap the connect button on the home screen to enable NABZ TUNNEL VPN protection.'}
+                  {isFullGatewayActive
+                    ? 'Your traffic is encrypted and routed through your configured VPN gateway with DNS & IPv6 leak protection.'
+                    : isDnsShieldActive
+                    ? 'Encrypted DNS & IPv6 sinkhole protection are active. To mask your public IP address across all apps, connect a provisioned Full VPN Gateway.'
+                    : 'Your device protection is currently off. Tap Connect on the home screen to enable NABZ TUNNEL VPN protection.'}
                 </p>
               </div>
 
@@ -678,29 +775,29 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   <span>NABZ Technologies Privacy Policy</span>
                 </div>
                 <p className="text-slate-600 leading-relaxed">
-                  NABZ TUNNEL VPN routes device DNS and tunnel packets through encrypted TLS/DoH/DoT channels.
-                  No browsing history, payload contents, or personal activity logs are uploaded or sold.
+                  NABZ TUNNEL VPN secures DNS requests via encrypted TLS/DoH/DoT channels and tunnels full traffic when connected to a provisioned VPN gateway.
+                  On-device diagnostics stay in volatile memory when Local Zero-Log Mode is enabled; external DNS resolvers and relays remain governed by their respective operators.
                 </p>
                 <ul className="space-y-1.5 text-slate-700">
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>Android VpnService creates an encrypted local TUN tunnel strictly on-device with user consent.</span>
+                    <span>Android VpnService creates a user-approved local TUN interface without root access.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>Zero-Log Mode keeps connection telemetry strictly in volatile memory when enabled.</span>
+                    <span>Local Zero-Log Mode prevents saving connection history to app storage (third-party servers are outside app control).</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>Kill Switch blocks unencrypted traffic drops when switching between LTE and Wi-Fi.</span>
+                    <span>Kill Switch monitors drops during network transitions; enable Android Always-On VPN for OS lockdown.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>IPv6 sinkhole routing prevents silent dual-stack DNS or address leaks.</span>
+                    <span>IPv6 sinkhole routing prevents dual-stack DNS and address leaks while active.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>No cross-app tracking, no ad SDKs, and no personal data sale (Play Data Safety &amp; Apple PrivacyInfo ready).</span>
+                    <span>No cross-app tracking, no ad SDKs, and SHA-256 verified remote configuration/APK updates.</span>
                   </li>
                 </ul>
               </div>
@@ -798,8 +895,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                        ind.status === 'Protected'
+                        ind.status === 'Protection active'
                           ? 'bg-[#bbf7d0] text-[#066f2f]'
+                          : ind.status === 'DNS Shield Only'
+                          ? 'bg-sky-100 text-sky-800'
                           : ind.status === 'Verification Failed'
                           ? 'bg-rose-100 text-rose-700'
                           : 'bg-amber-100 text-amber-800'
