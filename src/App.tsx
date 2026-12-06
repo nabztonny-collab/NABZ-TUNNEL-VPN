@@ -48,8 +48,8 @@ import { WelcomePopupModal } from './components/WelcomePopupModal';
 
 import { DEFAULT_UPDATE_ORIGIN, getEffectiveUpdateOrigin, isNativeAndroidRuntime, joinUpdateUrl } from './utils/updateOrigin';
 
-const BUNDLED_CONFIG_VERSION = '10.0.21';
-const BUNDLED_VERSION_CODE = 190083;
+const BUNDLED_CONFIG_VERSION = '10.0.22';
+const BUNDLED_VERSION_CODE = 190084;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 const VPN_DISCLOSURE_STORAGE_KEY = 'nabz_vpn_disclosure_v1';
@@ -722,10 +722,7 @@ function NabzMainApp() {
             evaluateUpdateManifest(m, code);
             const flags = computePendingUpdateFlags(m, code);
             if (flags.hasAny) {
-              addLog(
-                `Background check: Update ${flags.hasApk ? `v${m.latestVersion}` : `v${m.configVersion}`} available.`,
-                'info'
-              );
+              addLog('Background check: Update available.', 'info');
             }
           }
           return;
@@ -762,7 +759,7 @@ function NabzMainApp() {
             evaluateUpdateManifest(manifest, installedCode);
             const flags = computePendingUpdateFlags(manifest, installedCode);
             if (flags.hasAny) {
-              addLog(`Background check: Update available (v${manifest.latestVersion}).`, 'info');
+              addLog('Background check: Update available.', 'info');
             }
             break;
           } catch {}

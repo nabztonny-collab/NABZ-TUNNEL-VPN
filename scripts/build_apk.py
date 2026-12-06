@@ -116,8 +116,8 @@ def compile_real_apk(source_zip_path: str):
         "--java", str(gen_java),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
-        "--version-code", "190083",
-        "--version-name", "10.0.21",
+        "--version-code", "190084",
+        "--version-name", "10.0.22",
         str(res_zip),
     ])
 
@@ -357,8 +357,8 @@ android {
         applicationId = "com.nabz.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 190083
-        versionName = "10.0.21"
+        versionCode = 190084
+        versionName = "10.0.22"
     }
 
     flavorDimensions += "distribution"
@@ -1292,7 +1292,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = true
                         connectTimeout = 7000
                         readTimeout = 10000
-                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.21")
+                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.22")
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -1519,7 +1519,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = false
                         connectTimeout = 6000
                         readTimeout = 8000
-                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.21")
+                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.22")
                         setRequestProperty("Accept", "application/json, text/plain, text/html;q=0.8")
                     }
                     val statusCode = conn.responseCode
@@ -1740,7 +1740,7 @@ class MainActivity : Activity() {
                         setRequestProperty("Accept", "application/json, text/plain")
                         setRequestProperty("Cache-Control", "no-store")
                         setRequestProperty("Connection", "close")
-                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.21")
+                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.22")
                     }
                     val code = conn.responseCode
                     if (code in 300..399) {
@@ -1890,6 +1890,46 @@ class MainActivity : Activity() {
             return null
         }
 
+        private fun computeContentOnlySha256(bundle: JSONObject?): String {
+            if (bundle == null) return ""
+            return try {
+                val servers = bundle.optJSONArray("servers") ?: return ""
+                val payloads = bundle.optJSONArray("payloads") ?: return ""
+                val parts = ArrayList<String>(servers.length() + payloads.length())
+                for (i in 0 until servers.length()) {
+                    val srv = servers.optJSONObject(i) ?: continue
+                    val id = srv.optString("id", "").trim()
+                    val name = srv.optString("name", "").trim()
+                    val ip = srv.optString("ip", "").trim()
+                    val port = srv.optInt("port", 443)
+                    val sDns = srv.optString("dns", "")
+                    val sSecDns = srv.optString("secondaryDns", "")
+                    val sHost = srv.optString("host", "")
+                    val sDohPath = srv.optString("dohPath", "/dns-query")
+                    val sSup = if (srv.optBoolean("supportedInNativeEngine", false)) 1 else 0
+                    val sProv = if (srv.optBoolean("provisioned", false)) 1 else 0
+                    parts.add("S:$id|$name|$ip|$port|$sDns|$sSecDns|$sHost|$sDohPath|$sProv|$sSup")
+                }
+                for (i in 0 until payloads.length()) {
+                    val pld = payloads.optJSONObject(i) ?: continue
+                    val id = pld.optString("id", "").trim()
+                    val name = pld.optString("name", "").trim()
+                    val port = pld.optInt("recommendedPort", 443)
+                    val pHost = pld.optString("sniBugHost", "")
+                    val pDns = pld.optString("dnsIp", "")
+                    val pDoh = pld.optString("dohPath", "/dns-query")
+                    val pProto = pld.optString("protocol", "")
+                    val pStrict = if (pld.optBoolean("strictEncryptedDns", false)) 1 else 0
+                    val pKill = if (pld.optBoolean("killSwitchEnabled", false)) 1 else 0
+                    val pSup = if (pld.optBoolean("supportedInNativeEngine", false)) 1 else 0
+                    parts.add("P:$id|$name|$pHost|$pDns|$pDoh|$pProto|$port|$pStrict|$pKill|$pSup")
+                }
+                sha256Hex(parts.joinToString("\\n").toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
         private fun evalJs(script: String) {
             if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
                 webView.post {
@@ -1927,13 +1967,13 @@ class MainActivity : Activity() {
                 }
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
-                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.21") < 0)) {
+                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.22") < 0)) {
                     prefs.edit()
                         .remove("active_config_json")
                         .remove("active_config_version")
                         .remove("active_config_bundle_sha256")
                         .commit()
-                    storedVer = "10.0.21"
+                    storedVer = "10.0.22"
                 }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
@@ -1942,7 +1982,7 @@ class MainActivity : Activity() {
                 }
                 val hasBackup = !prefs.getString("backup_config_json", "").isNullOrEmpty()
                 JSONObject().apply {
-                    put("versionName", info.versionName ?: "10.0.21")
+                    put("versionName", info.versionName ?: "10.0.22")
                     put("versionCode", vCode)
                     put("packageName", packageName)
                     put("minSdk", 26)
@@ -1957,8 +1997,8 @@ class MainActivity : Activity() {
                 }.toString()
             } catch (_: Exception) {
                 JSONObject().apply {
-                    put("versionName", "10.0.21")
-                    put("versionCode", 190083L)
+                    put("versionName", "10.0.22")
+                    put("versionCode", 190084L)
                     put("packageName", packageName)
                 }.toString()
             }
@@ -1968,7 +2008,7 @@ class MainActivity : Activity() {
         fun getStoredConfig(): String {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
             val storedVer = prefs.getString("active_config_version", "") ?: ""
-            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.21") < 0)) {
+            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.22") < 0)) {
                 prefs.edit()
                     .remove("active_config_json")
                     .remove("active_config_version")
@@ -1999,12 +2039,14 @@ class MainActivity : Activity() {
                     }.toString()
                 }
                 val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
-                val rolledVer = bundle.optString("version", "10.0.21")
+                val rolledVer = bundle.optString("version", "10.0.22")
                 val rolledSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
+                val rolledContentSha = computeContentOnlySha256(bundle)
                 prefs.edit()
                     .putString("active_config_json", bundle.toString())
                     .putString("active_config_version", rolledVer)
                     .putString("active_config_bundle_sha256", rolledSha)
+                    .putString("active_config_content_sha256", rolledContentSha)
                     .putString("last_config_updated_at", updatedAt)
                     .remove("backup_config_json")
                     .commit()
@@ -2040,21 +2082,21 @@ class MainActivity : Activity() {
                 val latestCode = manifest.optLong("latestVersionCode", 0L)
                 val configVer = manifest.optString("configVersion", "").trim()
                 val bundleObj = manifest.optJSONObject("configBundle")
-                val bundleSha = bundleObj?.optString("bundleSha256", "")?.trim()?.lowercase(Locale.US) ?: ""
+                val bundleContentSha = computeContentOnlySha256(bundleObj)
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                val rawStored = prefs.getString("active_config_version", "10.0.21") ?: "10.0.21"
-                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.21") < 0) "10.0.21" else rawStored
-                val storedBundleSha = (prefs.getString("active_config_bundle_sha256", "") ?: "").trim().lowercase(Locale.US)
+                val rawStored = prefs.getString("active_config_version", "10.0.22") ?: "10.0.22"
+                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.22") < 0) "10.0.22" else rawStored
+                val storedContentSha = (prefs.getString("active_config_content_sha256", "") ?: "").trim().lowercase(Locale.US)
                 val hasApkUpdate = latestCode > installedCode
                 val hasVersionBump = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
-                val hasBundleChange = !hasVersionBump && bundleSha.isNotEmpty() && storedBundleSha.isNotEmpty() && bundleSha != storedBundleSha
+                val hasBundleChange = !hasVersionBump && bundleContentSha.isNotEmpty() && storedContentSha.isNotEmpty() && bundleContentSha != storedContentSha
                 val hasCfgUpdate = hasVersionBump || hasBundleChange
                 if (!hasApkUpdate && !hasCfgUpdate) {
                     cancelUpdateNotification()
                     return
                 }
 
-                val notifyKey = "${latestCode}_${configVer}_${bundleSha}"
+                val notifyKey = "${latestCode}_${configVer}_${bundleContentSha}"
                 if (lastNotifiedUpdateKey == notifyKey) return
                 lastNotifiedUpdateKey = notifyKey
 
@@ -2146,7 +2188,7 @@ class MainActivity : Activity() {
                     }
                     reply.put("ok", true)
                     reply.put("source", "remote")
-                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.21")
+                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.22")
                     reply.put("installedVersionCode", installedCode)
                     reply.put("ownSigningCertSha256", getOwnSigningCertSha256())
                     reply.put("manifest", manifest)
@@ -2176,13 +2218,15 @@ class MainActivity : Activity() {
                     }
                     val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
                     val appliedBundleSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
+                    val appliedContentSha = computeContentOnlySha256(bundle)
                     val editor = prefs.edit()
                     if (!previousConfig.isNullOrEmpty()) {
                         editor.putString("backup_config_json", previousConfig)
                     }
                     editor.putString("active_config_json", bundle.toString())
-                    editor.putString("active_config_version", bundle.optString("version", "10.0.21"))
+                    editor.putString("active_config_version", bundle.optString("version", "10.0.22"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
+                    editor.putString("active_config_content_sha256", appliedContentSha)
                     editor.putString("last_config_updated_at", updatedAt)
                     editor.commit()
                     val pkgInfoNow = packageManager.getPackageInfo(packageName, 0)
@@ -2262,7 +2306,7 @@ class MainActivity : Activity() {
                                             connectTimeout = 15000
                                             readTimeout = 30000
                                             setRequestProperty("Connection", "close")
-                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.21")
+                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.22")
                                         }
                                         val code = candidateConn.responseCode
                                         if (code in 300..399) {
@@ -3035,7 +3079,7 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 info.versionCode.toLong()
             }
-            val installedName = info.versionName ?: "10.0.21"
+            val installedName = info.versionName ?: "10.0.22"
             val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
 
             val verified = installedCode >= targetCode

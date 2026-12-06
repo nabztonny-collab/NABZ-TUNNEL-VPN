@@ -21,9 +21,9 @@ import {
 } from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '10.0.21';
-const APP_VERSION_CODE = 190083;
-const CONFIG_VERSION = '10.0.21';
+const APP_VERSION = '10.0.22';
+const APP_VERSION_CODE = 190084;
+const CONFIG_VERSION = '10.0.22';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -1263,10 +1263,17 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
   };
 
+  const CONFIG_BUNDLE_ISSUED_AT = '2026-12-06T16:02:00.000Z';
+
   const buildCurrentConfigBundle = () => {
     const provisionedGateways = getConfiguredGateways().filter((g) => g.provisioned && g.ip);
     const mergedServers = [...SERVERS_DATA, ...provisionedGateways];
-    return buildVerifiedConfigBundle(CONFIG_VERSION, mergedServers, NETWORK_PAYLOADS_DATA);
+    return buildVerifiedConfigBundle(
+      CONFIG_VERSION,
+      mergedServers,
+      NETWORK_PAYLOADS_DATA,
+      CONFIG_BUNDLE_ISSUED_AT
+    );
   };
 
   const sendUpdateManifestPayload = (_req: express.Request, res: express.Response) => {
@@ -1276,11 +1283,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const configBundle = buildCurrentConfigBundle();
 
     const releaseNotes = [
-      'v10.0.21 (190083) Upgrade for v10.0.20 and earlier users',
+      'v10.0.22 (190084) Upgrade for v10.0.21 and earlier users',
+      'Persistent update state and verified configuration retention across app restarts',
       'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
       'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
-      'Added two-mode authentic Speed Test (Normal Internet vs VPN-Connected) with zero-byte guards',
-      'Live Privacy & Security verification indicators and configuration bundle rollback support',
+      'Two-mode authentic Speed Test and live Privacy & Security verification indicators',
     ];
 
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1353,11 +1360,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
       releaseNotes: [
-        'v10.0.21 (190083) Upgrade for v10.0.20 and earlier users',
+        'v10.0.22 (190084) Upgrade for v10.0.21 and earlier users',
+        'Persistent update state and verified configuration retention across app restarts',
         'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
         'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
-        'Added two-mode authentic Speed Test (Normal Internet vs VPN-Connected) with zero-byte guards',
-        'Live Privacy & Security verification indicators and configuration bundle rollback support',
+        'Two-mode authentic Speed Test and live Privacy & Security verification indicators',
       ],
       onlineNodes: onlineCount,
       totalNodes: liveChecks.length,

@@ -238,14 +238,14 @@ describe('Security, SSRF & Network Utilities', () => {
     }
 
     const dupBundle = buildVerifiedConfigBundle(
-      '10.0.21',
+      '10.0.22',
       [...SERVERS_DATA, SERVERS_DATA[1]],
       NETWORK_PAYLOADS_DATA
     );
     assert.equal(validateConfigBundle(dupBundle).ok, false);
 
     const unsupportedProtoBundle = buildVerifiedConfigBundle(
-      '10.0.21',
+      '10.0.22',
       SERVERS_DATA.map((s, idx) => (idx === 1 ? { ...s, tunnelMode: 'wireguard' as any } : s)),
       NETWORK_PAYLOADS_DATA
     );
@@ -288,20 +288,20 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(xcprivacyXml.includes('NSPrivacyAccessedAPICategoryUserDefaults'), true);
     assert.equal(xcprivacyXml.includes('NSPrivacyTracking'), true);
     const complianceJson = JSON.parse(fs.readFileSync(storeCompliancePath, 'utf8'));
-    assert.equal(complianceJson.versionName, '10.0.21');
-    assert.equal(complianceJson.versionCode, 190083);
+    assert.equal(complianceJson.versionName, '10.0.22');
+    assert.equal(complianceJson.versionCode, 190084);
 
-    const welcomeKey21 = buildWelcomeVersionKey(190083, '10.0.21');
-    assert.equal(shouldShowWelcomePopup('', welcomeKey21), true);
-    assert.equal(shouldShowWelcomePopup(welcomeKey21, welcomeKey21), false);
-    assert.equal(shouldShowWelcomePopup(welcomeKey21, buildWelcomeVersionKey(190084, '10.0.22')), true);
+    const welcomeKey22 = buildWelcomeVersionKey(190084, '10.0.22');
+    assert.equal(shouldShowWelcomePopup('', welcomeKey22), true);
+    assert.equal(shouldShowWelcomePopup(welcomeKey22, welcomeKey22), false);
+    assert.equal(shouldShowWelcomePopup(welcomeKey22, buildWelcomeVersionKey(190085, '10.0.23')), true);
 
-    const bundle21 = buildVerifiedConfigBundle('10.0.21', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
-    assert.equal(hasConfigBundleContentChanged(bundle21, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
+    const bundle22 = buildVerifiedConfigBundle('10.0.22', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
+    assert.equal(hasConfigBundleContentChanged(bundle22, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
     const sampleManifest = {
-      latestVersionCode: 190083,
-      configVersion: '10.0.21',
-      configBundle: bundle21,
+      latestVersionCode: 190084,
+      configVersion: '10.0.22',
+      configBundle: bundle22,
     };
     const relKey = getUpdateReleaseKey(sampleManifest);
     assert.equal(
@@ -327,7 +327,7 @@ describe('Security, SSRF & Network Utilities', () => {
         hasUpdateAvailable: true,
         mandatory: false,
         dismissedUpdateKey: relKey,
-        manifest: { ...sampleManifest, latestVersionCode: 190084 },
+        manifest: { ...sampleManifest, latestVersionCode: 190085 },
       }),
       true
     );
@@ -425,13 +425,13 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const gwData = await gwRes.json();
     assert.equal(gwData.gateways.length, 5);
 
-    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.21 / 190083 with CORS header and valid configBundle
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.22 / 190084 with CORS header and valid configBundle
     const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '10.0.21');
-    assert.equal(manifest.latestVersionCode, 190083);
+    assert.equal(manifest.latestVersion, '10.0.22');
+    assert.equal(manifest.latestVersionCode, 190084);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
     assert.equal(typeof manifest.mandatory, 'boolean');
     assert.ok(Array.isArray(manifest.releaseNotes) && manifest.releaseNotes.length >= 3);

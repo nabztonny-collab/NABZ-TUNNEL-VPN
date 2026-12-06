@@ -2,8 +2,8 @@
   "appName": "NABZ TUNNEL VPN",
   "developer": "Nabz Technologies",
   "packageId": "com.nabz.tunnel",
-  "versionName": "10.0.21",
-  "versionCode": 190083,
+  "versionName": "10.0.22",
+  "versionCode": 190084,
   "googlePlay": {
     "targetSdk": 34,
     "minSdk": 26,
