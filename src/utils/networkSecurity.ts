@@ -244,27 +244,23 @@ export function loadProvisionedGateways(rawJson?: string): VPNServer[] {
     }
 
     const tunnelModeRaw = typeof gw.tunnelMode === 'string' ? gw.tunnelMode.trim().toLowerCase() : '';
-    const isNativeV2RayMode =
-      tunnelModeRaw === 'vless-ws-tls' ||
-      tunnelModeRaw === 'vless-tls' ||
-      tunnelModeRaw === 'trojan-tls' ||
+    const isNativeTunnelMode =
       tunnelModeRaw === 'hysteria2' ||
       tunnelModeRaw === 'socks5' ||
       tunnelModeRaw === 'http-connect';
-    const tunnelMode = (isNativeV2RayMode ? tunnelModeRaw : 'vless-ws-tls') as VPNServer['tunnelMode'];
+    const tunnelMode = (isNativeTunnelMode ? tunnelModeRaw : 'socks5') as VPNServer['tunnelMode'];
     const authSecret = typeof gw.authSecret === 'string' ? gw.authSecret.trim() : '';
     const authUser = typeof gw.authUser === 'string' ? gw.authUser.trim() : '';
     const tunnelPath = typeof gw.tunnelPath === 'string' && gw.tunnelPath.trim() ? gw.tunnelPath.trim() : '/';
-    const nativeV2RayReady =
-      (tunnelModeRaw === 'socks5' || tunnelModeRaw === 'http-connect') ||
-      ((tunnelModeRaw === 'vless-ws-tls' || tunnelModeRaw === 'vless-tls' || tunnelModeRaw === 'trojan-tls' || tunnelModeRaw === 'hysteria2') && authSecret.length > 0);
+    const nativeTunnelReady =
+      tunnelModeRaw === 'socks5' ||
+      tunnelModeRaw === 'http-connect' ||
+      (tunnelModeRaw === 'hysteria2' && authSecret.length > 0);
     const protocolLabel =
-      tunnelModeRaw === 'vless-ws-tls'
-        ? 'V2Ray VLESS-WS-TLS'
-        : tunnelModeRaw === 'vless-tls'
-        ? 'V2Ray VLESS-TLS'
-        : tunnelModeRaw === 'trojan-tls'
-        ? 'V2Ray Trojan-TLS'
+      tunnelModeRaw === 'socks5'
+        ? 'SOCKS5 Tunnel'
+        : tunnelModeRaw === 'http-connect'
+        ? 'HTTP CONNECT Tunnel'
         : tunnelModeRaw === 'hysteria2'
         ? 'Hysteria2 QUIC-TLS'
         : 'WireGuard (Authorized Gateway)';
@@ -291,21 +287,21 @@ export function loadProvisionedGateways(rawJson?: string): VPNServer[] {
       ...(authSecret ? { authSecret } : {}),
       adBlockEnabled: typeof gw.adBlockEnabled === 'boolean' ? gw.adBlockEnabled : true,
       youtubeAdFreeRegion: Boolean(gw.youtubeAdFreeRegion),
-      category: nativeV2RayReady ? 'v2ray-tunnel' : 'vpn-gateway',
+      category: 'vpn-gateway',
       isFullVpnGateway: true,
       provisioned: true,
       regionLabel:
         typeof gw.regionLabel === 'string' && gw.regionLabel.trim()
           ? gw.regionLabel.trim()
-          : slots[idx]?.regionLabel || (nativeV2RayReady ? protocolLabel : 'Authorized WireGuard Gateway'),
+          : slots[idx]?.regionLabel || (nativeTunnelReady ? protocolLabel : 'Authorized WireGuard Gateway'),
       loadPct:
         typeof gw.loadPct === 'number' && Number.isFinite(gw.loadPct)
           ? Math.max(0, Math.min(100, Math.round(gw.loadPct)))
           : null,
       packetLossPct: null,
       jitterMs: null,
-      supportedInNativeEngine: nativeV2RayReady,
-      safetyFeature: nativeV2RayReady
+      supportedInNativeEngine: nativeTunnelReady,
+      safetyFeature: nativeTunnelReady
         ? `${protocolLabel} + TLS 1.3 + DoH Ad-Shield`
         : 'Provisioned Authorized WireGuard Gateway (Keypair Config Required)',
       protocols: [protocolLabel as any],
@@ -620,9 +616,6 @@ const ALLOWED_CONFIG_TUNNEL_MODES = new Set([
   'dns-shield',
   'hysteria-http',
   'hysteria2',
-  'vless-ws-tls',
-  'vless-tls',
-  'trojan-tls',
   'socks5',
   'http-connect',
   'openvpn',

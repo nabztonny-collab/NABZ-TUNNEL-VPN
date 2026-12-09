@@ -229,7 +229,7 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-900 dark:text-white">NABZ TUNNEL Web App</h4>
-                  <p className="text-slate-500 font-mono">Cross-Platform PWA v10.0.22</p>
+                  <p className="text-slate-500 font-mono">Cross-Platform PWA v10.0.23</p>
                 </div>
               </div>
               <ol className="list-decimal pl-4 space-y-1 text-slate-600 dark:text-slate-400">

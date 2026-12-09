@@ -44,8 +44,8 @@ interface InstalledAppInfo {
   lastApkUpdatedAt?: string;
 }
 
-const WEB_DEFAULT_VERSION_CODE = 190084;
-const WEB_DEFAULT_VERSION_NAME = '10.0.22';
+const WEB_DEFAULT_VERSION_CODE = 190085;
+const WEB_DEFAULT_VERSION_NAME = '10.0.23';
 
 export function compareVersions(a: string, b: string): number {
   const pa = String(a || '0')

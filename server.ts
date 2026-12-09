@@ -21,9 +21,9 @@ import {
 } from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '10.0.22';
-const APP_VERSION_CODE = 190084;
-const CONFIG_VERSION = '10.0.22';
+const APP_VERSION = '10.0.23';
+const APP_VERSION_CODE = 190085;
+const CONFIG_VERSION = '10.0.23';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -212,7 +212,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         out.push({
           id: String(item.id || `env-tunnel-${out.length + 1}`),
           name: String(item.name || `${country} Tunnel`),
-          subtitle: String(item.subtitle || (adFree ? 'No YouTube Ads Region' : 'V2Ray / Tunnel')),
+          subtitle: String(item.subtitle || (adFree ? 'No YouTube Ads Region' : 'Encrypted Tunnel')),
           badgeText: adFree ? 'Ad-Free YT' : String(item.badgeText || 'Tunnel'),
           badgeVariant: 'premium' as const,
           iconKind: 'flag' as const,
@@ -222,17 +222,17 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
           city: country,
           host,
           dohPath: '/dns-query',
-          tunnelMode: item.tunnelMode || 'vless-ws-tls',
+          tunnelMode: item.tunnelMode || 'socks5',
           tunnelPath: item.tunnelPath || '/',
           authUser: item.authUser,
           authSecret: item.authSecret,
           adBlockEnabled: true,
           youtubeAdFreeRegion: adFree,
-          category: 'v2ray-tunnel' as const,
+          category: 'vpn-gateway' as const,
           isFullVpnGateway: true,
           provisioned: true,
           supportedInNativeEngine: true,
-          protocol: String(item.protocol || 'V2Ray VLESS-WS-TLS'),
+          protocol: String(item.protocol || 'SOCKS5 Tunnel'),
           ip,
           port,
           dns: ['94.140.14.14', '1.1.1.2'],
@@ -711,11 +711,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     res.send(ovpnText);
   });
 
-  // 3c. SSRF-SAFE LIVE PROBE FOR USER-IMPORTED V2RAY / TUNNEL TARGETS
+  // 3c. SSRF-SAFE LIVE PROBE FOR TUNNEL TARGETS
   app.post('/api/nodes/probe-target', async (req, res) => {
     const rawHost = typeof req.body?.host === 'string' ? req.body.host.trim() : '';
     const port = Number(req.body?.port || 443);
-    const tunnelMode = typeof req.body?.tunnelMode === 'string' ? req.body.tunnelMode : 'vless-ws-tls';
+    const tunnelMode = typeof req.body?.tunnelMode === 'string' ? req.body.tunnelMode : 'dns-shield';
     const sni = typeof req.body?.sni === 'string' && req.body.sni.trim() ? req.body.sni.trim() : rawHost;
 
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -742,9 +742,6 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const usesTls =
       tunnelMode === 'hysteria2' ||
       tunnelMode === 'hysteria-http' ||
-      tunnelMode === 'vless-ws-tls' ||
-      tunnelMode === 'vless-tls' ||
-      tunnelMode === 'trojan-tls' ||
       tunnelMode === 'dns-shield';
     if (usesTls) {
       const tlsInfo = await inspectTlsEndpoint(safeTarget.resolvedIp, sni, port, 2800);
@@ -912,7 +909,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       node = {
         id: String(customServer.id || nodeId).slice(0, 64),
         name: String(customServer.name || `Custom Tunnel (${safe.resolvedIp})`).slice(0, 80),
-        subtitle: String(customServer.subtitle || 'Custom V2Ray / Tunnel').slice(0, 80),
+        subtitle: String(customServer.subtitle || 'Custom Tunnel').slice(0, 80),
         badgeText: YOUTUBE_AD_FREE_CC.has(cc) ? 'Ad-Free YT' : 'Tunnel',
         badgeVariant: 'premium',
         iconKind: 'flag',
@@ -922,14 +919,14 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
         city: String(customServer.country || cc).slice(0, 60),
         host: String(customServer.host || rawAddr).slice(0, 128),
         dohPath: '/dns-query',
-        tunnelMode: customServer.tunnelMode || 'vless-ws-tls',
+        tunnelMode: customServer.tunnelMode || 'socks5',
         adBlockEnabled: true,
         youtubeAdFreeRegion: YOUTUBE_AD_FREE_CC.has(cc),
-        category: 'v2ray-tunnel',
+        category: 'vpn-gateway',
         isFullVpnGateway: true,
         provisioned: true,
         supportedInNativeEngine: true,
-        protocol: String(customServer.protocol || 'V2Ray VLESS-WS-TLS').slice(0, 64),
+        protocol: String(customServer.protocol || 'SOCKS5 Tunnel').slice(0, 64),
         ip: safe.resolvedIp,
         port: portNum,
         dns: ['94.140.14.14', '1.1.1.2'],
@@ -1173,45 +1170,6 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
   });
 
-  // 8b. SSRF-GUARDED HTTPS V2RAY SUBSCRIPTION IMPORTER
-  app.post('/api/v2ray/import-subscription', async (req, res) => {
-    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-    const fallbackCountryCode =
-      typeof req.body?.countryCode === 'string' ? req.body.countryCode.trim().toUpperCase() : undefined;
-    if (!rawUrl) {
-      return res.status(400).json({ error: 'Missing HTTPS V2Ray subscription URL' });
-    }
-    const validation = await validatePublicHttpsUrl(rawUrl);
-    if (!validation.ok) {
-      return res.status(400).json({ error: validation.error });
-    }
-    try {
-      const resp = await fetch(validation.url.href, {
-        method: 'GET',
-        headers: {
-          'User-Agent': `NabzTunnelClient/${APP_VERSION}`,
-          Accept: 'text/plain, application/octet-stream, */*',
-        },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!resp.ok) {
-        return res.status(502).json({ error: `Subscription server returned HTTP ${resp.status}` });
-      }
-      const text = (await resp.text()).slice(0, 262144);
-      const { parseBulkTunnelInput } = await import('./src/utils/tunnelParser');
-      const parsed = parseBulkTunnelInput(text, fallbackCountryCode);
-      if (parsed.servers.length === 0) {
-        return res.status(400).json({
-          error: parsed.errors[0] || 'Subscription did not contain any supported VLESS, Trojan, or Hysteria2 URIs.',
-        });
-      }
-      return res.json({ ok: true, servers: parsed.servers });
-    } catch (err: any) {
-      return res.status(502).json({ error: err?.message || 'Unable to fetch subscription URL' });
-    }
-  });
-
   // 9. BOUNDED SPEED TEST DOWNLOAD & UPLOAD ENDPOINTS
   app.get('/api/speedtest/chunk', (req, res) => {
     const rawSize = req.query.size;
@@ -1310,7 +1268,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       ...t,
       dns: Array.isArray(t.dns) ? t.dns[0] || '94.140.14.14' : t.dns || '94.140.14.14',
       secondaryDns: Array.isArray(t.dns) ? t.dns[1] || '1.1.1.2' : '1.1.1.2',
-      protocols: Array.isArray(t.protocols) ? t.protocols : ['V2Ray VLESS-WS-TLS'],
+      protocols: Array.isArray(t.protocols) ? t.protocols : ['SOCKS5 Tunnel'],
     }));
     const seenIds = new Set<string>();
     const mergedServers: any[] = [];
@@ -1335,7 +1293,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const configBundle = buildCurrentConfigBundle();
 
     const releaseNotes = [
-      'v10.0.22 (190084) Upgrade for v10.0.21 and earlier users',
+      'v10.0.23 (190085) Upgrade for v10.0.22 and earlier users',
       'Persistent update state and verified configuration retention across app restarts',
       'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
       'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
@@ -1412,7 +1370,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
       releaseNotes: [
-        'v10.0.22 (190084) Upgrade for v10.0.21 and earlier users',
+        'v10.0.23 (190085) Upgrade for v10.0.22 and earlier users',
         'Persistent update state and verified configuration retention across app restarts',
         'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
         'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',

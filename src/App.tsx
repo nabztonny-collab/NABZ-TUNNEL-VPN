@@ -48,8 +48,8 @@ import { WelcomePopupModal } from './components/WelcomePopupModal';
 
 import { DEFAULT_UPDATE_ORIGIN, getEffectiveUpdateOrigin, isNativeAndroidRuntime, joinUpdateUrl } from './utils/updateOrigin';
 
-const BUNDLED_CONFIG_VERSION = '10.0.22';
-const BUNDLED_VERSION_CODE = 190084;
+const BUNDLED_CONFIG_VERSION = '10.0.23';
+const BUNDLED_VERSION_CODE = 190085;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 const VPN_DISCLOSURE_STORAGE_KEY = 'nabz_vpn_disclosure_v1';
@@ -142,15 +142,34 @@ function getThemeGradient(t: AppTheme): string {
 
 const CUSTOM_SERVERS_STORAGE_KEY = 'nabz_custom_tunnel_servers_v1';
 
+const REMOVED_V2RAY_MODES = new Set(['vless-ws-tls', 'vless-tls', 'trojan-tls']);
+
+function isRemovedV2RayServer(s: any): boolean {
+  if (!s || typeof s !== 'object') return false;
+  return (
+    REMOVED_V2RAY_MODES.has(String(s.tunnelMode || '').toLowerCase()) ||
+    s.category === 'v2ray-tunnel'
+  );
+}
+
 function loadSavedCustomServers(): VPNServer[] {
   try {
     const raw = localStorage.getItem(CUSTOM_SERVERS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (s) => s && typeof s.id === 'string' && typeof s.ip === 'string' && typeof s.port === 'number'
+    const filtered = parsed.filter(
+      (s) =>
+        s &&
+        typeof s.id === 'string' &&
+        typeof s.ip === 'string' &&
+        typeof s.port === 'number' &&
+        !isRemovedV2RayServer(s)
     );
+    if (filtered.length !== parsed.length) {
+      localStorage.setItem(CUSTOM_SERVERS_STORAGE_KEY, JSON.stringify(filtered));
+    }
+    return filtered;
   } catch {
     return [];
   }
@@ -618,9 +637,18 @@ function NabzMainApp() {
             }
           } catch {}
           const savedCustom = loadSavedCustomServers();
+          const cleanBundleServers = check.bundle.servers.filter((s) => !isRemovedV2RayServer(s));
+          const cleanBundlePayloads = check.bundle.payloads.filter(
+            (p) =>
+              p.id !== 'v2ray-vless-ws-tls-turbo' &&
+              p.id !== 'v2ray-trojan-tls-stealth' &&
+              !/v2ray|vless|trojan/i.test(String(p.protocol || ''))
+          );
+          const safeServersBase = cleanBundleServers.length > 0 ? cleanBundleServers : SERVERS_DATA;
+          const safePayloadsBase = cleanBundlePayloads.length > 0 ? cleanBundlePayloads : NETWORK_PAYLOADS_DATA;
           setServersList((prev) => {
             const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
-            const mergedServers: VPNServer[] = [...check.bundle.servers];
+            const mergedServers: VPNServer[] = [...safeServersBase];
             for (const cs of [...savedCustom, ...embeddedOvpn]) {
               if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
             }
@@ -630,11 +658,11 @@ function NabzMainApp() {
           });
           setConfigVersion(check.bundle.version);
           configVersionRef.current = check.bundle.version;
-          setPayloadsList(check.bundle.payloads);
-          payloadsListRef.current = check.bundle.payloads;
+          setPayloadsList(safePayloadsBase);
+          payloadsListRef.current = safePayloadsBase;
           setSelectedPayload(
             (prev) =>
-              check.bundle.payloads.find((p) => p.id === prev.id) || check.bundle.payloads[0]
+              safePayloadsBase.find((p) => p.id === prev.id) || safePayloadsBase[0]
           );
         }
       } catch {}
@@ -1694,37 +1722,6 @@ function NabzMainApp() {
     });
   };
 
-  const handleAddCustomServers = (items: VPNServer[]) => {
-    if (!items || items.length === 0) return;
-    const validItems = items.filter((s) => s && s.id && s.ip);
-    if (validItems.length === 0) return;
-    try {
-      const existing = loadSavedCustomServers();
-      const incomingIds = new Set(validItems.map((x) => x.id));
-      const next = [...validItems, ...existing.filter((x) => !incomingIds.has(x.id))].slice(0, 64);
-      localStorage.setItem(CUSTOM_SERVERS_STORAGE_KEY, JSON.stringify(next));
-    } catch {}
-    setServersList((prev) => {
-      const incomingIds = new Set(validItems.map((x) => x.id));
-      const filtered = prev.filter((x) => !incomingIds.has(x.id));
-      const head = filtered[0] ? [filtered[0]] : [];
-      const tail = filtered.slice(1);
-      const nextList = [...head, ...validItems, ...tail];
-      serversListRef.current = nextList;
-      return nextList;
-    });
-    addLog(
-      validItems.length === 1
-        ? `Added verified server: ${validItems[0].name}`
-        : `Imported ${validItems.length} verified V2Ray servers`,
-      'success'
-    );
-  };
-
-  const handleAddCustomServer = (srv: VPNServer) => {
-    handleAddCustomServers([srv]);
-  };
-
   const handleRemoveCustomServer = (id: string) => {
     try {
       const existing = loadSavedCustomServers();
@@ -2027,8 +2024,6 @@ function NabzMainApp() {
         pinnedServerIds={pinnedServerIds}
         onSelectServer={handleSelectServer}
         onTogglePinServer={handleTogglePinServer}
-        onAddCustomServer={handleAddCustomServer}
-        onAddCustomServers={handleAddCustomServers}
         onRemoveCustomServer={handleRemoveCustomServer}
         isLocked={isServerSwitchLocked}
       />

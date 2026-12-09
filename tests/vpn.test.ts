@@ -24,9 +24,7 @@ import {
 } from '../src/data/vpnData';
 import { generateAppleMobileConfig } from '../src/utils/appleProfileGenerator';
 import {
-  buildManualV2RayServer,
   isYouTubeAdFreeCountryCode,
-  parseBulkTunnelInput,
   parseOvpnTextToServer,
   parseTunnelUriToServer,
 } from '../src/utils/tunnelParser';
@@ -131,8 +129,7 @@ describe('Security, SSRF & Network Utilities', () => {
 
   it('never invents gateway credentials/IPs and rejects private IPs in NABZ_GATEWAYS_JSON', () => {
     const defaults = loadProvisionedGateways('');
-    assert.equal(defaults.length, 5);
-    assert.ok(defaults.every((g) => g.provisioned === false && g.ip === ''));
+    assert.equal(defaults.length, 0);
 
     const malicious = loadProvisionedGateways(
       JSON.stringify([
@@ -142,7 +139,7 @@ describe('Security, SSRF & Network Utilities', () => {
     );
     const ug = malicious.find((g) => g.id === 'gw-uganda-east-africa');
     const ke = malicious.find((g) => g.id === 'gw-kenya-nairobi');
-    assert.equal(ug?.provisioned, false);
+    assert.equal(ug, undefined);
     assert.equal(ke?.provisioned, true);
     assert.equal(ke?.ip, '198.51.100.42');
     assert.equal(ke?.loadPct, 24);
@@ -206,27 +203,19 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(validateConfigBundle(tamperedPriv).ok, false);
   });
 
-  it('parses V2Ray/SOCKS5 URIs, tags Moldova/Albania/Russia YouTube ad-free regions, and blocks private targets', () => {
+  it('removes V2Ray options/schemes cleanly, tags Moldova/Albania/Russia YouTube ad-free regions, and blocks private targets', () => {
     assert.equal(isYouTubeAdFreeCountryCode('MD'), true);
     assert.equal(isYouTubeAdFreeCountryCode('AL'), true);
     assert.equal(isYouTubeAdFreeCountryCode('RU'), true);
     assert.equal(isYouTubeAdFreeCountryCode('US'), false);
 
-    const vless = parseTunnelUriToServer(
+    const rejectedVless = parseTunnelUriToServer(
       'vless://11111111-2222-3333-4444-555555555555@185.199.108.153:443?type=ws&path=/ws&sni=cdn.example.md#Moldova-Free-YT'
     );
-    assert.equal(vless.ok, true);
-    if (vless.ok) {
-      assert.equal(vless.server.tunnelMode, 'vless-ws-tls');
-      assert.equal(vless.server.countryCode, 'MD');
-      assert.equal(vless.server.youtubeAdFreeRegion, true);
-      assert.equal(vless.server.tunnelPath, '/ws');
-    }
+    assert.equal(rejectedVless.ok, false);
 
-    const ssrfVless = parseTunnelUriToServer(
-      'vless://11111111-2222-3333-4444-555555555555@127.0.0.1:443#Local'
-    );
-    assert.equal(ssrfVless.ok, false);
+    const rejectedTrojan = parseTunnelUriToServer('trojan://strongpass@185.199.109.153:443#Kenya');
+    assert.equal(rejectedTrojan.ok, false);
 
     const ssrfMeta = parseTunnelUriToServer('socks5://169.254.169.254:1080');
     assert.equal(ssrfMeta.ok, false);
@@ -240,14 +229,14 @@ describe('Security, SSRF & Network Utilities', () => {
     }
 
     const dupBundle = buildVerifiedConfigBundle(
-      '10.0.22',
+      '10.0.23',
       [...SERVERS_DATA, SERVERS_DATA[1]],
       NETWORK_PAYLOADS_DATA
     );
     assert.equal(validateConfigBundle(dupBundle).ok, false);
 
     const unsupportedProtoBundle = buildVerifiedConfigBundle(
-      '10.0.22',
+      '10.0.23',
       SERVERS_DATA.map((s, idx) => (idx === 1 ? { ...s, tunnelMode: 'wireguard' as any } : s)),
       NETWORK_PAYLOADS_DATA
     );
@@ -261,36 +250,10 @@ describe('Security, SSRF & Network Utilities', () => {
       assert.equal(hy2.server.youtubeAdFreeRegion, true);
     }
 
-    const rawBulk = [
-      'vless://11111111-2222-3333-4444-555555555555@185.199.108.153:443?type=ws&path=/ws&sni=ug.example.com#Uganda-Edge',
-      'trojan://strongpass@185.199.109.153:443?sni=ke.example.com#Kenya-Trojan',
-    ].join('\n');
-    const bulkB64 = Buffer.from(rawBulk, 'utf8').toString('base64');
-    const bulkParsed = parseBulkTunnelInput(bulkB64);
-    assert.equal(bulkParsed.servers.length, 2);
-    assert.equal(bulkParsed.servers[0].countryCode, 'UG');
-    assert.equal(bulkParsed.servers[0].tunnelMode, 'vless-ws-tls');
-    assert.equal(bulkParsed.servers[1].countryCode, 'KE');
-    assert.equal(bulkParsed.servers[1].tunnelMode, 'trojan-tls');
-
-    const manualBuilt = buildManualV2RayServer({
-      protocol: 'vless-ws-tls',
-      host: '185.199.108.153',
-      port: 443,
-      secret: '11111111-2222-3333-4444-555555555555',
-      path: '/ws',
-      countryCode: 'UG',
-      name: 'Kampala Relay',
-    });
-    assert.equal(manualBuilt.ok, true);
-    if (manualBuilt.ok) {
-      assert.equal(manualBuilt.server.countryCode, 'UG');
-      assert.equal(manualBuilt.server.tunnelMode, 'vless-ws-tls');
-      assert.equal(manualBuilt.server.provisioned, true);
-    }
-
     assert.ok(SERVERS_DATA.length >= 18);
     assert.ok(SERVERS_DATA.every((s) => s.category === 'dns-shield' && s.isFullVpnGateway === false));
+    assert.equal(SERVERS_DATA.some((s) => /v2ray|vless|trojan/i.test(JSON.stringify(s))), false);
+    assert.equal(NETWORK_PAYLOADS_DATA.some((p) => /v2ray|vless|trojan/i.test(JSON.stringify(p))), false);
     assert.ok(SERVERS_DATA.filter((s) => s.iconKind === 'nabz').length >= 3);
     const distinctFlags = new Set(SERVERS_DATA.filter((s) => s.iconKind === 'flag').map((s) => s.countryCode));
     assert.ok(distinctFlags.size >= 10);
@@ -307,8 +270,7 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.ok(adBlockServers.length >= 5);
     assert.ok(adBlockServers.every((s) => verifiedAdBlockIps.has(s.ip)));
 
-    assert.equal(REGIONAL_GATEWAY_SLOTS.length, 5);
-    assert.ok(REGIONAL_GATEWAY_SLOTS.every((g) => g.isFullVpnGateway === true && g.provisioned === false));
+    assert.equal(REGIONAL_GATEWAY_SLOTS.length, 0);
 
     const xcprivacyPath = path.join(process.cwd(), 'public', 'PrivacyInfo.xcprivacy');
     const storeCompliancePath = path.join(process.cwd(), 'public', 'store-compliance.json');
@@ -318,20 +280,20 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(xcprivacyXml.includes('NSPrivacyAccessedAPICategoryUserDefaults'), true);
     assert.equal(xcprivacyXml.includes('NSPrivacyTracking'), true);
     const complianceJson = JSON.parse(fs.readFileSync(storeCompliancePath, 'utf8'));
-    assert.equal(complianceJson.versionName, '10.0.22');
-    assert.equal(complianceJson.versionCode, 190084);
+    assert.equal(complianceJson.versionName, '10.0.23');
+    assert.equal(complianceJson.versionCode, 190085);
 
-    const welcomeKey22 = buildWelcomeVersionKey(190084, '10.0.22');
-    assert.equal(shouldShowWelcomePopup('', welcomeKey22), true);
-    assert.equal(shouldShowWelcomePopup(welcomeKey22, welcomeKey22), false);
-    assert.equal(shouldShowWelcomePopup(welcomeKey22, buildWelcomeVersionKey(190085, '10.0.23')), true);
+    const welcomeKey23 = buildWelcomeVersionKey(190085, '10.0.23');
+    assert.equal(shouldShowWelcomePopup('', welcomeKey23), true);
+    assert.equal(shouldShowWelcomePopup(welcomeKey23, welcomeKey23), false);
+    assert.equal(shouldShowWelcomePopup(welcomeKey23, buildWelcomeVersionKey(190086, '10.0.24')), true);
 
-    const bundle22 = buildVerifiedConfigBundle('10.0.22', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
-    assert.equal(hasConfigBundleContentChanged(bundle22, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
+    const bundle23 = buildVerifiedConfigBundle('10.0.23', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
+    assert.equal(hasConfigBundleContentChanged(bundle23, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
     const sampleManifest = {
-      latestVersionCode: 190084,
-      configVersion: '10.0.22',
-      configBundle: bundle22,
+      latestVersionCode: 190085,
+      configVersion: '10.0.23',
+      configBundle: bundle23,
     };
     const relKey = getUpdateReleaseKey(sampleManifest);
     assert.equal(
@@ -357,7 +319,7 @@ describe('Security, SSRF & Network Utilities', () => {
         hasUpdateAvailable: true,
         mandatory: false,
         dismissedUpdateKey: relKey,
-        manifest: { ...sampleManifest, latestVersionCode: 190085 },
+        manifest: { ...sampleManifest, latestVersionCode: 190086 },
       }),
       true
     );
@@ -449,19 +411,19 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const ssrfRes = await fetch(`${baseUrl}/api/proxy?url=${encodeURIComponent('http://169.254.169.254/latest/meta-data/')}`);
     assert.equal(ssrfRes.status, 400);
 
-    // 8. Regional gateways endpoint returns all 5 slots honestly
+    // 8. Regional gateways endpoint returns only provisioned gateways (0 when unprovisioned)
     const gwRes = await fetch(`${baseUrl}/api/gateways`);
     assert.equal(gwRes.status, 200);
     const gwData = await gwRes.json();
-    assert.equal(gwData.gateways.length, 5);
+    assert.equal(gwData.gateways.length, 0);
 
-    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.22 / 190084 with CORS header and valid configBundle
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.23 / 190085 with CORS header and valid configBundle
     const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '10.0.22');
-    assert.equal(manifest.latestVersionCode, 190084);
+    assert.equal(manifest.latestVersion, '10.0.23');
+    assert.equal(manifest.latestVersionCode, 190085);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
     assert.equal(typeof manifest.mandatory, 'boolean');
     assert.ok(Array.isArray(manifest.releaseNotes) && manifest.releaseNotes.length >= 3);
@@ -478,11 +440,11 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     assert.equal(typeof audit.tlsProtocol, 'string');
     assert.equal(typeof audit.cipherSuite, 'string');
 
-    // 11. Custom tunnel probe rejects SSRF targets cleanly & unprovisioned gateways return 400
+    // 11. Custom tunnel probe rejects SSRF targets cleanly & unknown gateway returns 400
     const probeSsrf = await fetch(`${baseUrl}/api/nodes/probe-target`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ host: '169.254.169.254', port: 443, tunnelMode: 'vless-ws-tls' }),
+      body: JSON.stringify({ host: '169.254.169.254', port: 443, tunnelMode: 'dns-shield' }),
     });
     assert.equal(probeSsrf.status, 400);
 
@@ -492,8 +454,6 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
       body: JSON.stringify({ nodeId: 'gw-uganda-east-africa' }),
     });
     assert.equal(unprovGw.status, 400);
-    const unprovJson = await unprovGw.json();
-    assert.equal(unprovJson.classification, 'UNPROVISIONED_GATEWAY');
 
     // 12. OpenVPN relay directory responds with structured relay array
     const ovpnRes = await fetch(`${baseUrl}/api/relays/openvpn`);

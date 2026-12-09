@@ -129,8 +129,8 @@ def compile_real_apk(source_zip_path: str):
         "--java", str(gen_java),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
-        "--version-code", "190084",
-        "--version-name", "10.0.22",
+        "--version-code", "190085",
+        "--version-name", "10.0.23",
         str(res_zip),
     ])
 
@@ -371,8 +371,8 @@ android {
         applicationId = "com.nabz.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 190084
-        versionName = "10.0.22"
+        versionCode = 190085
+        versionName = "10.0.23"
     }
 
     signingConfigs {
@@ -1131,7 +1131,7 @@ class MainActivity : Activity() {
                 throw IllegalArgumentException("Invalid TLS verification hostname")
             }
             val modeRaw = json.optString("tunnelMode", "hysteria-http").trim().lowercase(Locale.US)
-            val allowedModes = setOf("hysteria-http", "hysteria2", "dns-shield", "vless-ws-tls", "vless-tls", "trojan-tls", "socks5", "http-connect")
+            val allowedModes = setOf("hysteria-http", "hysteria2", "dns-shield", "socks5", "http-connect")
             val safeMode = if (allowedModes.contains(modeRaw)) modeRaw else "hysteria-http"
             val pathRaw = json.optString("tunnelPath", "/").trim().ifEmpty { "/" }
             val safePath = if (pathRaw.length <= 256 && pathRaw.startsWith("/") && !pathRaw.any { it.isWhitespace() || it.code < 32 }) pathRaw else "/"
@@ -1342,7 +1342,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = true
                         connectTimeout = 7000
                         readTimeout = 10000
-                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.22")
+                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.23")
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -1569,7 +1569,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = false
                         connectTimeout = 6000
                         readTimeout = 8000
-                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.22")
+                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.23")
                         setRequestProperty("Accept", "application/json, text/plain, text/html;q=0.8")
                     }
                     val statusCode = conn.responseCode
@@ -1602,77 +1602,6 @@ class MainActivity : Activity() {
                     webView.post {
                         webView.evaluateJavascript(
                             "window.onDiagnosticFetchResult && window.onDiagnosticFetchResult(JSON.parse($safePayload));",
-                            null
-                        )
-                    }
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun fetchV2RaySubscription(rawUrl: String) {
-            probeExecutor.execute {
-                val reply = JSONObject()
-                var conn: HttpsURLConnection? = null
-                try {
-                    val candidate = rawUrl.trim()
-                    if (candidate.isEmpty() || candidate.length > 2048 || !candidate.lowercase(Locale.US).startsWith("https://")) {
-                        throw IllegalArgumentException("Only public HTTPS subscription URLs are permitted")
-                    }
-                    val parsed = URL(candidate)
-                    if (!"https".equals(parsed.protocol, ignoreCase = true) || !parsed.userInfo.isNullOrEmpty()) {
-                        throw IllegalArgumentException("Subscription URL must use HTTPS without credentials")
-                    }
-                    if (parsed.port != -1 && parsed.port != 443) {
-                        throw IllegalArgumentException("Only standard HTTPS port 443 is permitted")
-                    }
-                    val host = parsed.host.lowercase(Locale.US)
-                    if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
-                        throw IllegalArgumentException("Local and internal hostnames are blocked")
-                    }
-                    val addrs = InetAddress.getAllByName(host)
-                    if (addrs.isEmpty() || addrs.any { !isValidPublicAddress(it) }) {
-                        throw IllegalArgumentException("Private, loopback, and metadata IP addresses are blocked")
-                    }
-
-                    conn = (parsed.openConnection() as HttpsURLConnection).apply {
-                        requestMethod = "GET"
-                        instanceFollowRedirects = false
-                        connectTimeout = 6000
-                        readTimeout = 8000
-                        setRequestProperty("User-Agent", "NabzTunnelVPN/10.0.22")
-                        setRequestProperty("Accept", "text/plain, application/json;q=0.8")
-                    }
-                    val statusCode = conn.responseCode
-                    if (statusCode < 200 || statusCode >= 300) {
-                        throw IllegalStateException("Subscription server returned HTTP $statusCode")
-                    }
-                    val maxBytes = 262144
-                    val buf = ByteArray(4096)
-                    var totalRead = 0
-                    val sb = StringBuilder()
-                    conn.inputStream?.use { s ->
-                        while (totalRead < maxBytes) {
-                            val n = s.read(buf, 0, minOf(buf.size, maxBytes - totalRead))
-                            if (n <= 0) break
-                            sb.append(String(buf, 0, n, Charsets.UTF_8))
-                            totalRead += n
-                        }
-                    }
-                    reply.put("ok", true)
-                    reply.put("text", sb.toString())
-                } catch (e: Exception) {
-                    reply.put("ok", false)
-                    reply.put("error", e.message ?: "Failed to fetch V2Ray subscription")
-                } finally {
-                    try { conn?.disconnect() } catch (_: Exception) {}
-                }
-
-                val safePayload = JSONObject.quote(reply.toString())
-                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
-                    webView.post {
-                        webView.evaluateJavascript(
-                            "window.onV2RaySubscriptionResult && window.onV2RaySubscriptionResult(JSON.parse($safePayload));",
                             null
                         )
                     }
@@ -1878,7 +1807,7 @@ class MainActivity : Activity() {
                         setRequestProperty("Accept", "application/json, text/plain")
                         setRequestProperty("Cache-Control", "no-store")
                         setRequestProperty("Connection", "close")
-                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.22")
+                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.23")
                     }
                     val code = conn.responseCode
                     if (code in 300..399) {
@@ -1941,10 +1870,7 @@ class MainActivity : Activity() {
             "hysteria-http",
             "hysteria2",
             "socks5",
-            "http-connect",
-            "vless-ws-tls",
-            "vless-tls",
-            "trojan-tls"
+            "http-connect"
         )
 
         private fun validateRemoteConfigBundle(bundle: JSONObject): String? {
@@ -2105,13 +2031,13 @@ class MainActivity : Activity() {
                 }
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
-                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.22") < 0)) {
+                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.23") < 0)) {
                     prefs.edit()
                         .remove("active_config_json")
                         .remove("active_config_version")
                         .remove("active_config_bundle_sha256")
                         .commit()
-                    storedVer = "10.0.22"
+                    storedVer = "10.0.23"
                 }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
@@ -2120,7 +2046,7 @@ class MainActivity : Activity() {
                 }
                 val hasBackup = !prefs.getString("backup_config_json", "").isNullOrEmpty()
                 JSONObject().apply {
-                    put("versionName", info.versionName ?: "10.0.22")
+                    put("versionName", info.versionName ?: "10.0.23")
                     put("versionCode", vCode)
                     put("packageName", packageName)
                     put("minSdk", 26)
@@ -2135,8 +2061,8 @@ class MainActivity : Activity() {
                 }.toString()
             } catch (_: Exception) {
                 JSONObject().apply {
-                    put("versionName", "10.0.22")
-                    put("versionCode", 190084L)
+                    put("versionName", "10.0.23")
+                    put("versionCode", 190085L)
                     put("packageName", packageName)
                 }.toString()
             }
@@ -2146,7 +2072,7 @@ class MainActivity : Activity() {
         fun getStoredConfig(): String {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
             val storedVer = prefs.getString("active_config_version", "") ?: ""
-            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.22") < 0)) {
+            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.23") < 0)) {
                 prefs.edit()
                     .remove("active_config_json")
                     .remove("active_config_version")
@@ -2177,7 +2103,7 @@ class MainActivity : Activity() {
                     }.toString()
                 }
                 val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
-                val rolledVer = bundle.optString("version", "10.0.22")
+                val rolledVer = bundle.optString("version", "10.0.23")
                 val rolledSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
                 val rolledContentSha = computeContentOnlySha256(bundle)
                 prefs.edit()
@@ -2222,8 +2148,8 @@ class MainActivity : Activity() {
                 val bundleObj = manifest.optJSONObject("configBundle")
                 val bundleContentSha = computeContentOnlySha256(bundleObj)
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                val rawStored = prefs.getString("active_config_version", "10.0.22") ?: "10.0.22"
-                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.22") < 0) "10.0.22" else rawStored
+                val rawStored = prefs.getString("active_config_version", "10.0.23") ?: "10.0.23"
+                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.23") < 0) "10.0.23" else rawStored
                 val storedContentSha = (prefs.getString("active_config_content_sha256", "") ?: "").trim().lowercase(Locale.US)
                 val hasApkUpdate = latestCode > installedCode
                 val hasVersionBump = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
@@ -2326,7 +2252,7 @@ class MainActivity : Activity() {
                     }
                     reply.put("ok", true)
                     reply.put("source", "remote")
-                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.22")
+                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.23")
                     reply.put("installedVersionCode", installedCode)
                     reply.put("ownSigningCertSha256", getOwnSigningCertSha256())
                     reply.put("manifest", manifest)
@@ -2362,7 +2288,7 @@ class MainActivity : Activity() {
                         editor.putString("backup_config_json", previousConfig)
                     }
                     editor.putString("active_config_json", bundle.toString())
-                    editor.putString("active_config_version", bundle.optString("version", "10.0.22"))
+                    editor.putString("active_config_version", bundle.optString("version", "10.0.23"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
                     editor.putString("active_config_content_sha256", appliedContentSha)
                     editor.putString("last_config_updated_at", updatedAt)
@@ -2444,7 +2370,7 @@ class MainActivity : Activity() {
                                             connectTimeout = 15000
                                             readTimeout = 30000
                                             setRequestProperty("Connection", "close")
-                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.22")
+                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.23")
                                         }
                                         val code = candidateConn.responseCode
                                         if (code in 300..399) {
@@ -3273,7 +3199,7 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 info.versionCode.toLong()
             }
-            val installedName = info.versionName ?: "10.0.22"
+            val installedName = info.versionName ?: "10.0.23"
             val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
 
             val verified = installedCode >= targetCode
@@ -3502,8 +3428,8 @@ class MainActivity : Activity() {
                     val verified = intent.getBooleanExtra("verified", false)
                     val cancelled = intent.getBooleanExtra("cancelled", false)
                     val error = intent.getStringExtra("error") ?: ""
-                    var installedName = "10.0.22"
-                    var installedCode = 190084L
+                    var installedName = "10.0.23"
+                    var installedCode = 190085L
                     try {
                         val info = packageManager.getPackageInfo(packageName, 0)
                         installedName = info.versionName ?: installedName
@@ -4191,66 +4117,6 @@ class NabzVpnService : VpnService() {
         override fun isClosed(): Boolean = ssl.isClosed
     }
 
-    class VlessResponseStripConn(private val inner: UpstreamTcpConn) : UpstreamTcpConn {
-        private var headerStripped = false
-        private var leftover: ByteArray? = null
-        private var leftoverOffset = 0
-
-        override fun read(buf: ByteArray): Int {
-            val remBuf = leftover
-            if (remBuf != null) {
-                val avail = remBuf.size - leftoverOffset
-                if (avail > 0) {
-                    val copyLen = minOf(buf.size, avail)
-                    System.arraycopy(remBuf, leftoverOffset, buf, 0, copyLen)
-                    leftoverOffset += copyLen
-                    if (leftoverOffset >= remBuf.size) {
-                        leftover = null
-                        leftoverOffset = 0
-                    }
-                    return copyLen
-                }
-                leftover = null
-                leftoverOffset = 0
-            }
-            if (headerStripped) return inner.read(buf)
-            val acc = ByteArrayOutputStream(512)
-            val tmp = ByteArray(maxOf(buf.size, 512))
-            while (acc.size() < 2) {
-                val n = inner.read(tmp)
-                if (n <= 0) return if (acc.size() > 0) -1 else n
-                acc.write(tmp, 0, n)
-            }
-            var arr = acc.toByteArray()
-            val addonsLen = arr[1].toInt() and 0xFF
-            val headerLen = 2 + addonsLen
-            while (arr.size < headerLen) {
-                val n = inner.read(tmp)
-                if (n <= 0) return -1
-                acc.write(tmp, 0, n)
-                arr = acc.toByteArray()
-            }
-            headerStripped = true
-            val avail = arr.size - headerLen
-            if (avail > 0) {
-                val copyLen = minOf(buf.size, avail)
-                System.arraycopy(arr, headerLen, buf, 0, copyLen)
-                if (avail > copyLen) {
-                    leftover = arr
-                    leftoverOffset = headerLen + copyLen
-                }
-                return copyLen
-            }
-            return inner.read(buf)
-        }
-
-        override fun write(data: ByteArray, off: Int, len: Int) = inner.write(data, off, len)
-        override fun flush() = inner.flush()
-        override fun shutdownOutput() = inner.shutdownOutput()
-        override fun close() = inner.close()
-        override fun isClosed(): Boolean = inner.isClosed()
-    }
-
     data class CachedDnsEntry(
         val response: ByteArray,
         val expiresAtMs: Long
@@ -4647,11 +4513,6 @@ class NabzVpnService : VpnService() {
             consecutiveDnsFailures.set(0)
 
             val t0 = System.currentTimeMillis()
-            if ((tunnelMode == "vless-ws-tls" || tunnelMode == "vless-tls" || tunnelMode == "trojan-tls") && authSecret.isBlank()) {
-                lastFailureReason = "$serverName requires gateway authentication credentials."
-                verified = false
-                break
-            }
             if (tunnelMode == "socks5" || tunnelMode == "http-connect") {
                 val probeSock = Socket()
                 var probeOk = false
@@ -6121,7 +5982,7 @@ class NabzVpnService : VpnService() {
             return DirectSocketTcpConn(sock, rem)
         }
 
-        // TLS-wrapped tunnel endpoints (vless-ws-tls, vless-tls, trojan-tls)
+        // TLS-wrapped tunnel endpoints (hysteria2 / direct TLS proxy)
         val raw = Socket()
         try { raw.bind(InetSocketAddress(0)) } catch (_: Exception) {}
         protect(raw)
@@ -6134,7 +5995,7 @@ class NabzVpnService : VpnService() {
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val sniHost = payloadHost.ifBlank { serverIp }
         val ssl = factory.createSocket(raw, sniHost, serverPort, true) as SSLSocket
-        configureStrongTlsSocket(ssl, forceHttp11 = (mode == "vless-ws-tls" || mode == "hysteria2"))
+        configureStrongTlsSocket(ssl, forceHttp11 = (mode == "hysteria2"))
         ssl.startHandshake()
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(sniHost, ssl.session)) {
             try { ssl.close() } catch (_: Exception) {}
@@ -6169,89 +6030,7 @@ class NabzVpnService : VpnService() {
             return DirectSocketTcpConn(ssl, rem)
         }
 
-        if (mode == "trojan-tls") {
-            val pwHash = sha224Hex(authSecret).toByteArray(Charsets.US_ASCII)
-            val header = ByteArrayOutputStream(128)
-            header.write(pwHash)
-            header.write('\\r'.code); header.write('\\n'.code)
-            header.write(0x01)
-            if (!targetDomain.isNullOrBlank()) {
-                val db = targetDomain.toByteArray(Charsets.US_ASCII)
-                header.write(0x03); header.write(db.size and 0xFF); header.write(db)
-            } else {
-                header.write(0x01); header.write(dstAddr.address)
-            }
-            header.write((dstPort ushr 8) and 0xFF); header.write(dstPort and 0xFF)
-            header.write('\\r'.code); header.write('\\n'.code)
-            val conn = DirectSocketTcpConn(ssl)
-            conn.write(header.toByteArray(), 0, header.size())
-            conn.flush()
-            return conn
-        }
-
-        val transport: UpstreamTcpConn = if (mode == "vless-ws-tls") {
-            val wsKeyBytes = ByteArray(16)
-            SecureRandom().nextBytes(wsKeyBytes)
-            val wsKey = Base64.encodeToString(wsKeyBytes, Base64.NO_WRAP)
-            val wsReq = ("GET $tunnelPath HTTP/1.1\\r\\n" +
-                "Host: $sniHost\\r\\n" +
-                "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36\\r\\n" +
-                "Pragma: no-cache\\r\\n" +
-                "Cache-Control: no-cache\\r\\n" +
-                "Upgrade: websocket\\r\\n" +
-                "Connection: Upgrade\\r\\n" +
-                "Sec-WebSocket-Key: $wsKey\\r\\n" +
-                "Sec-WebSocket-Version: 13\\r\\n\\r\\n").toByteArray(Charsets.US_ASCII)
-            ssl.outputStream.write(wsReq)
-            ssl.outputStream.flush()
-
-            val inp = ssl.inputStream
-            val hsBuf = ByteArrayOutputStream(512)
-            var matched = 0
-            while (hsBuf.size() < 4096) {
-                val b = inp.read()
-                if (b == -1) break
-                hsBuf.write(b)
-                matched = when {
-                    b == 13 && (matched == 0 || matched == 2) -> matched + 1
-                    b == 10 && matched == 1 -> 2
-                    b == 10 && matched == 3 -> 4
-                    b == 13 -> 1
-                    else -> 0
-                }
-                if (matched == 4) break
-            }
-            val hsText = String(hsBuf.toByteArray(), Charsets.US_ASCII)
-            if (!hsText.contains("101")) {
-                try { ssl.close() } catch (_: Exception) {}
-                throw IllegalStateException("WebSocket upgrade failed for $sniHost$tunnelPath")
-            }
-            WebSocketTcpConn(ssl)
-        } else {
-            DirectSocketTcpConn(ssl)
-        }
-
-        // Write VLESS v0 binary handshake header
-        val vlessHdr = ByteArrayOutputStream(64)
-        vlessHdr.write(0x00) // Version 0
-        vlessHdr.write(parseUuidBytes(authSecret)) // 16-byte UUID
-        vlessHdr.write(0x00) // Addons length 0
-        vlessHdr.write(0x01) // TCP command
-        vlessHdr.write((dstPort ushr 8) and 0xFF)
-        vlessHdr.write(dstPort and 0xFF)
-        if (!targetDomain.isNullOrBlank()) {
-            val db = targetDomain.toByteArray(Charsets.US_ASCII)
-            vlessHdr.write(0x02) // VLESS ATYP 2 = Domain
-            vlessHdr.write(db.size and 0xFF)
-            vlessHdr.write(db)
-        } else {
-            vlessHdr.write(0x01) // VLESS ATYP 1 = IPv4
-            vlessHdr.write(dstAddr.address)
-        }
-        val hdrArr = vlessHdr.toByteArray()
-        transport.write(hdrArr, 0, hdrArr.size)
-        transport.flush()
-        return VlessResponseStripConn(transport)
+        return DirectSocketTcpConn(ssl)
     }
 
     private fun readUint32(buf: ByteArray, offset: Int): Long {

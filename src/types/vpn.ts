@@ -12,9 +12,6 @@ export type TunnelProtocol =
   | 'DNS-over-HTTPS'
   | 'DNS-over-TLS'
   | 'Safe Traffic Shield'
-  | 'V2Ray VLESS-WS-TLS'
-  | 'V2Ray VLESS-TLS'
-  | 'V2Ray Trojan-TLS'
   | 'SOCKS5 Tunnel'
   | 'HTTP CONNECT Tunnel'
   | 'OpenVPN Secure Tunnel'
@@ -26,9 +23,6 @@ export type TunnelMode =
   | 'hysteria-http'
   | 'hysteria2'
   | 'dns-shield'
-  | 'vless-ws-tls'
-  | 'vless-tls'
-  | 'trojan-tls'
   | 'socks5'
   | 'http-connect'
   | 'openvpn';
@@ -70,7 +64,7 @@ export interface VPNServer {
   operator?: string;
   sessions?: number;
   isCustomTunnel?: boolean;
-  category: 'hysteria-tunnel' | 'dns-shield' | 'vpn-gateway' | 'custom-dns' | 'v2ray-tunnel' | 'openvpn-relay';
+  category: 'hysteria-tunnel' | 'dns-shield' | 'vpn-gateway' | 'custom-dns' | 'openvpn-relay';
   isFullVpnGateway: boolean;
   provisioned: boolean;
   regionLabel?: string;
