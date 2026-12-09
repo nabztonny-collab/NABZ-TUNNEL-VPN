@@ -2021,16 +2021,62 @@ class MainActivity : Activity() {
             cancelUpdateNotification()
         }
 
+        private fun isDeviceOnline(): Boolean {
+            return try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val net = cm.activeNetwork ?: return false
+                    val caps = cm.getNetworkCapabilities(net) ?: return false
+                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                } else {
+                    @Suppress("DEPRECATION")
+                    cm.activeNetworkInfo?.isConnected == true
+                }
+            } catch (_: Exception) {
+                true
+            }
+        }
+
+        private fun isNetworkFailureException(e: Exception): Boolean {
+            if (!isDeviceOnline()) return true
+            if (e is java.net.UnknownHostException ||
+                e is java.net.ConnectException ||
+                e is java.net.SocketTimeoutException ||
+                e is java.net.NoRouteToHostException ||
+                e is java.net.SocketException
+            ) {
+                return true
+            }
+            val msg = (e.message ?: "").lowercase(Locale.US)
+            return msg.contains("unable to resolve host") ||
+                msg.contains("no address associated") ||
+                msg.contains("network is unreachable") ||
+                msg.contains("timed out") ||
+                msg.contains("failed to connect") ||
+                msg.contains("connection refused")
+        }
+
         @JavascriptInterface
         fun getInstalledAppVersion(): String {
             return try {
                 val info = packageManager.getPackageInfo(packageName, 0)
-                val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
+                val binaryCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
                     @Suppress("DEPRECATION")
                     info.versionCode.toLong()
                 }
+                val binaryName = info.versionName ?: "10.0.23"
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
+                var appliedReleaseCode = prefs.getLong("applied_release_code", 0L)
+                var appliedReleaseVer = prefs.getString("applied_release_version", "") ?: ""
+                if (appliedReleaseCode > 0L && appliedReleaseCode < binaryCode) {
+                    prefs.edit()
+                        .remove("applied_release_code")
+                        .remove("applied_release_version")
+                        .apply()
+                    appliedReleaseCode = 0L
+                    appliedReleaseVer = ""
+                }
                 if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.23") < 0)) {
                     prefs.edit()
                         .remove("active_config_json")
@@ -2042,14 +2088,24 @@ class MainActivity : Activity() {
                 } else if (prefs.contains("backup_config_json")) {
                     prefs.edit().remove("backup_config_json").apply()
                 }
+                val effectiveCode = maxOf(binaryCode, appliedReleaseCode)
+                val effectiveName = if (appliedReleaseCode >= binaryCode &&
+                    appliedReleaseVer.isNotEmpty() &&
+                    compareVersionsKotlin(appliedReleaseVer, binaryName) >= 0
+                ) {
+                    appliedReleaseVer
+                } else {
+                    binaryName
+                }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
                 } else {
                     true
                 }
                 JSONObject().apply {
-                    put("versionName", info.versionName ?: "10.0.23")
-                    put("versionCode", vCode)
+                    put("versionName", effectiveName)
+                    put("versionCode", effectiveCode)
+                    put("packageVersionCode", binaryCode)
                     put("packageName", packageName)
                     put("minSdk", 26)
                     put("androidSdk", Build.VERSION.SDK_INT)
@@ -2206,22 +2262,52 @@ class MainActivity : Activity() {
             probeExecutor.execute {
                 val reply = JSONObject()
                 try {
+                    if (!isDeviceOnline()) {
+                        reply.put("ok", false)
+                        reply.put("offline", true)
+                        reply.put("error", "Failed to check for updates. Make sure you have internet connection.")
+                        val safeOffline = JSONObject.quote(reply.toString())
+                        evalJs("window.onUpdateManifestResult && window.onUpdateManifestResult(JSON.parse($safeOffline));")
+                        return@execute
+                    }
                     val manifest = fetchRemoteManifestOnly(originUrl)
                     val pkgInfo = packageManager.getPackageInfo(packageName, 0)
-                    val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode else {
+                    val binaryCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode else {
                         @Suppress("DEPRECATION")
                         pkgInfo.versionCode.toLong()
                     }
+                    val binaryName = pkgInfo.versionName ?: "10.0.23"
+                    val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                    val appliedReleaseCode = prefs.getLong("applied_release_code", 0L)
+                    val appliedReleaseVer = prefs.getString("applied_release_version", "") ?: ""
+                    val effectiveCode = maxOf(binaryCode, appliedReleaseCode)
+                    val effectiveName = if (appliedReleaseCode >= binaryCode &&
+                        appliedReleaseVer.isNotEmpty() &&
+                        compareVersionsKotlin(appliedReleaseVer, binaryName) >= 0
+                    ) {
+                        appliedReleaseVer
+                    } else {
+                        binaryName
+                    }
                     reply.put("ok", true)
                     reply.put("source", "remote")
-                    reply.put("installedVersion", pkgInfo.versionName ?: "10.0.23")
-                    reply.put("installedVersionCode", installedCode)
+                    reply.put("installedVersion", effectiveName)
+                    reply.put("installedVersionCode", effectiveCode)
                     reply.put("ownSigningCertSha256", getOwnSigningCertSha256())
                     reply.put("manifest", manifest)
-                    notifyUpdateAvailableIfNewer(manifest, installedCode)
+                    notifyUpdateAvailableIfNewer(manifest, effectiveCode)
                 } catch (e: Exception) {
+                    val isOfflineErr = isNetworkFailureException(e)
                     reply.put("ok", false)
-                    reply.put("error", e.message ?: "Update server unavailable. Please try again later.")
+                    reply.put("offline", isOfflineErr)
+                    reply.put(
+                        "error",
+                        if (isOfflineErr) {
+                            "Failed to check for updates. Make sure you have internet connection."
+                        } else {
+                            e.message ?: "Failed to check for updates. Make sure you have internet connection."
+                        }
+                    )
                 }
                 val safePayload = JSONObject.quote(reply.toString())
                 evalJs("window.onUpdateManifestResult && window.onUpdateManifestResult(JSON.parse($safePayload));")
@@ -2234,41 +2320,66 @@ class MainActivity : Activity() {
                 val reply = JSONObject()
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 try {
-                    val (manifest, sourceMode) = fetchManifestWithFallback(originUrl)
+                    if (!isDeviceOnline()) {
+                        reply.put("ok", false)
+                        reply.put("offline", true)
+                        reply.put("error", "Failed to check for updates. Make sure you have internet connection.")
+                        val safeOffline = JSONObject.quote(reply.toString())
+                        evalJs("window.onConfigUpdateResult && window.onConfigUpdateResult(JSON.parse($safeOffline));")
+                        return@execute
+                    }
+                    val manifest = fetchRemoteManifestOnly(originUrl)
                     val bundle = manifest.optJSONObject("configBundle")
                         ?: throw IllegalStateException("Server did not provide configuration bundle")
                     val err = validateRemoteConfigBundle(bundle)
                     if (err != null) {
                         throw IllegalArgumentException(err)
                     }
+                    val pkgInfoNow = packageManager.getPackageInfo(packageName, 0)
+                    val binaryCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfoNow.longVersionCode else {
+                        @Suppress("DEPRECATION")
+                        pkgInfoNow.versionCode.toLong()
+                    }
+                    val binaryName = pkgInfoNow.versionName ?: "10.0.23"
                     val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
                     val appliedBundleSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
                     val appliedContentSha = computeContentOnlySha256(bundle)
+                    val releaseCode = maxOf(binaryCode, manifest.optLong("latestVersionCode", binaryCode))
+                    val releaseVersion = manifest.optString("latestVersion", bundle.optString("version", binaryName))
+                        .trim()
+                        .ifEmpty { binaryName }
                     val editor = prefs.edit()
                     editor.remove("backup_config_json")
                     editor.putString("active_config_json", bundle.toString())
                     editor.putString("active_config_version", bundle.optString("version", "10.0.23"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
                     editor.putString("active_config_content_sha256", appliedContentSha)
+                    editor.putLong("applied_release_code", releaseCode)
+                    editor.putString("applied_release_version", releaseVersion)
                     editor.putString("last_config_updated_at", updatedAt)
+                    editor.putString("last_apk_updated_at", updatedAt)
                     editor.commit()
-                    val pkgInfoNow = packageManager.getPackageInfo(packageName, 0)
-                    val instCodeNow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfoNow.longVersionCode else {
-                        @Suppress("DEPRECATION")
-                        pkgInfoNow.versionCode.toLong()
-                    }
-                    if (manifest.optLong("latestVersionCode", 0L) <= instCodeNow) {
-                        cancelUpdateNotification()
-                    }
+                    cancelUpdateNotification()
 
                     reply.put("ok", true)
-                    reply.put("source", sourceMode)
+                    reply.put("source", "remote")
                     reply.put("configVersion", bundle.optString("version"))
+                    reply.put("appliedReleaseVersion", releaseVersion)
+                    reply.put("appliedReleaseCode", releaseCode)
                     reply.put("updatedAt", updatedAt)
                     reply.put("configBundle", bundle)
                 } catch (e: Exception) {
+                    val isOfflineErr = isNetworkFailureException(e)
                     reply.put("ok", false)
-                    reply.put("error", e.message ?: "Configuration update rejected.")
+                    reply.put("offline", isOfflineErr)
+                    reply.put(
+                        "error",
+                        if (isOfflineErr) {
+                            "Failed to check for updates. Make sure you have internet connection."
+                        } else {
+                            e.message ?: "Background update failed."
+                        }
+                    )
                 }
                 val safePayload = JSONObject.quote(reply.toString())
                 evalJs("window.onConfigUpdateResult && window.onConfigUpdateResult(JSON.parse($safePayload));")

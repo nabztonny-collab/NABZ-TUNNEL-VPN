@@ -23,6 +23,8 @@ import {
 import { validateConfigBundleBrowser, hasConfigBundleContentChanged } from './utils/configValidation';
 import {
   APPLIED_BUNDLE_SHA_STORAGE_KEY,
+  APPLIED_RELEASE_CODE_STORAGE_KEY,
+  APPLIED_RELEASE_VERSION_STORAGE_KEY,
   DISMISSED_UPDATE_KEY_STORAGE_KEY,
   WELCOME_ACK_STORAGE_KEY,
   buildWelcomeVersionKey,
@@ -344,6 +346,15 @@ function NabzMainApp() {
   const [backgroundManifest, setBackgroundManifest] = useState<UpdateManifest | null>(null);
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string>(readDismissedUpdateKey);
+  const [updateSuccessToast, setUpdateSuccessToast] = useState<string | null>(null);
+  const updateToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerUpdateSuccessPopup = useCallback((message = 'Update Success') => {
+    if (updateToastTimerRef.current) clearTimeout(updateToastTimerRef.current);
+    setUpdateSuccessToast(message);
+    updateToastTimerRef.current = setTimeout(() => {
+      setUpdateSuccessToast(null);
+    }, 3600);
+  }, []);
 
   // Stopwatch & Bounded Reconnect Refs
   const [durationSeconds, setDurationSeconds] = useState(0);
@@ -546,6 +557,17 @@ function NabzMainApp() {
       try {
         try {
           localStorage.removeItem('nabz_backup_config_v1');
+          const storedRelCode = Number(localStorage.getItem(APPLIED_RELEASE_CODE_STORAGE_KEY) || 0) || 0;
+          if (storedRelCode > 0 && storedRelCode < BUNDLED_VERSION_CODE) {
+            localStorage.removeItem(APPLIED_RELEASE_CODE_STORAGE_KEY);
+            localStorage.removeItem(APPLIED_RELEASE_VERSION_STORAGE_KEY);
+          } else if (storedRelCode >= BUNDLED_VERSION_CODE) {
+            const storedRelVer = String(localStorage.getItem(APPLIED_RELEASE_VERSION_STORAGE_KEY) || '').trim();
+            if (storedRelVer && compareVersions(storedRelVer, BUNDLED_CONFIG_VERSION) > 0) {
+              setConfigVersion(storedRelVer);
+              configVersionRef.current = storedRelVer;
+            }
+          }
         } catch {}
         const nativeRaw = (window as any).AndroidVpn?.getStoredConfig?.();
         const rawStr =
@@ -618,7 +640,12 @@ function NabzMainApp() {
 
   const computePendingUpdateFlags = useCallback(
     (manifest: UpdateManifest, installedCode: number) => {
-      const hasApk = Boolean(manifest && manifest.latestVersionCode > installedCode);
+      let appliedCode = 0;
+      try {
+        appliedCode = Number(localStorage.getItem(APPLIED_RELEASE_CODE_STORAGE_KEY) || 0) || 0;
+      } catch {}
+      const effectiveCode = Math.max(installedCode, appliedCode);
+      const hasApk = Boolean(manifest && manifest.latestVersionCode > effectiveCode);
       const hasVersionBump = Boolean(
         manifest && compareVersions(manifest.configVersion, configVersionRef.current) > 0
       );
@@ -662,84 +689,20 @@ function NabzMainApp() {
     [computePendingUpdateFlags]
   );
 
-  // Silent background update check + auto-apply verified config & background APK install
+  // Silent background update check (surfaces update banner & Android notification;
+  // avoids automatic full-APK downloads or manual installer prompts)
   useEffect(() => {
     let active = true;
     (window as any).onOpenUpdateRequested = () => {
       setIsUpdateModalOpen(true);
     };
 
-    const handleBackgroundManifest = async (manifest: UpdateManifest, installedCode: number, canInstallPkg: boolean) => {
-      const bridge = (window as any).AndroidVpn;
-      const effectiveOrigin = getEffectiveUpdateOrigin();
-      const flags = computePendingUpdateFlags(manifest, installedCode);
-
-      if (flags.hasCfg) {
-        try {
-          if (isNativeWebView() && typeof bridge?.downloadAndApplyConfig === 'function') {
-            const cfgRes = await new Promise<any>((resolve) => {
-              const prev = (window as any).onConfigUpdateResult;
-              const t = setTimeout(() => {
-                if ((window as any).onConfigUpdateResult === wrappedCfg) {
-                  (window as any).onConfigUpdateResult = prev;
-                }
-                resolve(null);
-              }, 15000);
-              const wrappedCfg = (payload: any) => {
-                clearTimeout(t);
-                (window as any).onConfigUpdateResult = prev;
-                resolve(payload);
-              };
-              (window as any).onConfigUpdateResult = wrappedCfg;
-              bridge.downloadAndApplyConfig(effectiveOrigin);
-            });
-            if (active && cfgRes?.ok && cfgRes.configBundle) {
-              const verified = await validateConfigBundleBrowser(cfgRes.configBundle);
-              if (active && verified.ok) {
-                applyVerifiedConfigBundle(verified.bundle);
-              }
-            }
-          } else if (manifest.configBundle) {
-            const verified = await validateConfigBundleBrowser(manifest.configBundle);
-            if (active && verified.ok) {
-              applyVerifiedConfigBundle(verified.bundle);
-            }
-          }
-        } catch {}
-      }
-
+    const handleBackgroundManifest = async (manifest: UpdateManifest, installedCode: number) => {
       if (!active) return;
       evaluateUpdateManifest(manifest, installedCode);
       const remaining = computePendingUpdateFlags(manifest, installedCode);
       if (remaining.hasAny) {
         addLog('Background check: Update available.', 'info');
-      }
-
-      // Silently download, verify, and trigger PackageInstaller background install when APK is newer
-      if (
-        remaining.hasApk &&
-        isNativeWebView() &&
-        canInstallPkg &&
-        typeof bridge?.downloadAndInstallApk === 'function'
-      ) {
-        const bgAttemptKey = 'nabz_bg_apk_attempted_code_v1';
-        let alreadyAttempted = '';
-        try {
-          alreadyAttempted = localStorage.getItem(bgAttemptKey) || '';
-        } catch {}
-        if (alreadyAttempted !== String(manifest.latestVersionCode)) {
-          try {
-            localStorage.setItem(bgAttemptKey, String(manifest.latestVersionCode));
-          } catch {}
-          try {
-            const fullApkUrl = joinUpdateUrl(effectiveOrigin, manifest.apkUrl || '/updates/latest.apk');
-            bridge.downloadAndInstallApk(
-              fullApkUrl,
-              manifest.apkSha256 || '',
-              manifest.signingCertSha256 || ''
-            );
-          } catch {}
-        }
       }
     };
 
@@ -749,12 +712,10 @@ function NabzMainApp() {
       try {
         const bridge = (window as any).AndroidVpn;
         let installedCode = BUNDLED_VERSION_CODE;
-        let canInstallPkg = false;
         if (typeof bridge?.getInstalledAppVersion === 'function') {
           try {
             const info = JSON.parse(bridge.getInstalledAppVersion());
             installedCode = Number(info.versionCode || BUNDLED_VERSION_CODE);
-            canInstallPkg = Boolean(info.canInstallPackages);
           } catch {}
         }
 
@@ -778,7 +739,7 @@ function NabzMainApp() {
           if (active && res?.ok && res.manifest) {
             const code = Number(res.installedVersionCode || installedCode);
             const m = res.manifest as UpdateManifest;
-            await handleBackgroundManifest(m, code, canInstallPkg);
+            await handleBackgroundManifest(m, code);
           }
           return;
         }
@@ -812,7 +773,7 @@ function NabzMainApp() {
             if (!r.ok || !rawText.trim().startsWith('{')) continue;
             if (!active) return;
             const manifest = JSON.parse(rawText) as UpdateManifest;
-            await handleBackgroundManifest(manifest, installedCode, canInstallPkg);
+            await handleBackgroundManifest(manifest, installedCode);
             break;
           } catch {}
         }
@@ -2079,10 +2040,26 @@ function NabzMainApp() {
         onUpdateSuccess={(newVer) => {
           setConfigVersion(newVer);
           configVersionRef.current = newVer;
-          addLog(`Updated to config version ${newVer}`, 'success');
+          addLog(`Updated to version ${newVer}`, 'success');
         }}
         onApplyConfigBundle={applyVerifiedConfigBundle}
+        onShowSuccessPopup={triggerUpdateSuccessPopup}
       />
+
+      {updateSuccessToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[120] pointer-events-none px-4"
+        >
+          <div className="pointer-events-auto flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 text-white shadow-2xl border border-emerald-300/60">
+            <ShieldCheck className="w-5 h-5 text-white shrink-0" />
+            <span className="text-sm font-extrabold tracking-wide whitespace-nowrap">
+              {updateSuccessToast}
+            </span>
+          </div>
+        </div>
+      )}
 
       <AppleSetupModal
         isOpen={isAppleSetupOpen}

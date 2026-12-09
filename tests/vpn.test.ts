@@ -31,8 +31,10 @@ import {
 import { validateUpdateOriginInput } from '../src/utils/updateOrigin';
 import { hasConfigBundleContentChanged } from '../src/utils/configValidation';
 import {
+  OFFLINE_UPDATE_ERROR_MESSAGE,
   buildWelcomeVersionKey,
   getUpdateReleaseKey,
+  isOfflineOrNetworkError,
   shouldShowUpdateBanner,
   shouldShowWelcomePopup,
 } from '../src/utils/updateState';
@@ -500,5 +502,13 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
       }
     }
     assert.equal(hit429, true);
+
+    assert.equal(isOfflineOrNetworkError('Unable to resolve host "nabztonny-collab.github.io"'), true);
+    assert.equal(isOfflineOrNetworkError('Failed to fetch'), true);
+    assert.equal(isOfflineOrNetworkError('Configuration bundle tampered'), false);
+    assert.equal(
+      OFFLINE_UPDATE_ERROR_MESSAGE,
+      'Failed to check for updates. Make sure you have internet connection.'
+    );
   });
 });

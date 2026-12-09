@@ -7,12 +7,17 @@ import {
   Megaphone,
   Download,
   AlertCircle,
-  Settings,
   ShieldCheck,
 } from 'lucide-react';
 import type { ConfigBundlePayload, NetworkPayload, UpdateManifest, VPNServer } from '../types/vpn';
 import { hasConfigBundleContentChanged, validateConfigBundleBrowser } from '../utils/configValidation';
-import { APPLIED_BUNDLE_SHA_STORAGE_KEY } from '../utils/updateState';
+import {
+  APPLIED_BUNDLE_SHA_STORAGE_KEY,
+  APPLIED_RELEASE_CODE_STORAGE_KEY,
+  APPLIED_RELEASE_VERSION_STORAGE_KEY,
+  OFFLINE_UPDATE_ERROR_MESSAGE,
+  isOfflineOrNetworkError,
+} from '../utils/updateState';
 import {
   DEFAULT_UPDATE_ORIGIN,
   getEffectiveUpdateOrigin,
@@ -30,6 +35,7 @@ interface UpdateConfigModalProps {
   onApplyConfigBundle?: (bundle: ConfigBundlePayload) => void;
   initialManifest?: UpdateManifest | null;
   onManifestUpdated?: (manifest: UpdateManifest, installedCode: number, installedVersion: string) => void;
+  onShowSuccessPopup?: (message?: string) => void;
 }
 
 interface InstalledAppInfo {
@@ -74,11 +80,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   onApplyConfigBundle,
   initialManifest = null,
   onManifestUpdated,
+  onShowSuccessPopup,
 }) => {
   const [checking, setChecking] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
-  const [awaitingInstallConfirm, setAwaitingInstallConfirm] = useState(false);
-  const [apkProgressPct, setApkProgressPct] = useState(0);
+  const [localSuccessPopup, setLocalSuccessPopup] = useState<string | null>(null);
 
   const [manifest, setManifest] = useState<UpdateManifest | null>(initialManifest);
   const [installedInfo, setInstalledInfo] = useState<InstalledAppInfo>({
@@ -89,7 +95,6 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error' | 'warn';
     text: string;
-    needsInstallPerm?: boolean;
   } | null>(null);
 
   const bridge = typeof window !== 'undefined' ? (window as any).AndroidVpn : undefined;
@@ -108,22 +113,56 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     }
   }, [initialManifest]);
 
+  const showFloatingUpdateSuccess = (message = 'Update Success') => {
+    if (onShowSuccessPopup) {
+      onShowSuccessPopup(message);
+      return;
+    }
+    setLocalSuccessPopup(message);
+    setTimeout(() => {
+      setLocalSuccessPopup(null);
+    }, 3600);
+  };
+
+  const readEffectiveReleaseState = () => {
+    let appliedCode = 0;
+    let appliedVersion = '';
+    try {
+      appliedCode = Number(localStorage.getItem(APPLIED_RELEASE_CODE_STORAGE_KEY) || 0) || 0;
+      appliedVersion = String(localStorage.getItem(APPLIED_RELEASE_VERSION_STORAGE_KEY) || '').trim();
+    } catch {}
+    return { appliedCode, appliedVersion };
+  };
+
   const refreshInstalledInfo = (): InstalledAppInfo => {
     let lastBrowserUpdate: string | undefined;
     try {
       lastBrowserUpdate = localStorage.getItem('nabz_config_updated_at') || undefined;
     } catch {}
+    const { appliedCode, appliedVersion } = readEffectiveReleaseState();
     let next: InstalledAppInfo = {
-      versionName: WEB_DEFAULT_VERSION_NAME,
-      versionCode: WEB_DEFAULT_VERSION_CODE,
+      versionName:
+        appliedCode >= WEB_DEFAULT_VERSION_CODE &&
+        appliedVersion &&
+        compareVersions(appliedVersion, WEB_DEFAULT_VERSION_NAME) >= 0
+          ? appliedVersion
+          : WEB_DEFAULT_VERSION_NAME,
+      versionCode: Math.max(WEB_DEFAULT_VERSION_CODE, appliedCode),
       lastConfigUpdatedAt: lastBrowserUpdate,
     };
     try {
       if (typeof bridge?.getInstalledAppVersion === 'function') {
         const parsed = JSON.parse(bridge.getInstalledAppVersion());
+        const nativeCode = Number(parsed.versionCode || WEB_DEFAULT_VERSION_CODE);
+        const nativeName = String(parsed.versionName || WEB_DEFAULT_VERSION_NAME);
+        const effCode = Math.max(nativeCode, appliedCode);
+        const effName =
+          compareVersions(appliedVersion, nativeName) > 0 && effCode >= nativeCode
+            ? appliedVersion
+            : nativeName;
         next = {
-          versionName: String(parsed.versionName || WEB_DEFAULT_VERSION_NAME),
-          versionCode: Number(parsed.versionCode || WEB_DEFAULT_VERSION_CODE),
+          versionName: effName,
+          versionCode: effCode,
           signingCertSha256: parsed.signingCertSha256 ? String(parsed.signingCertSha256) : undefined,
           canInstallPackages: Boolean(parsed.canInstallPackages),
           storedConfigVersion: parsed.storedConfigVersion ? String(parsed.storedConfigVersion) : undefined,
@@ -140,68 +179,22 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     return next;
   };
 
-  // Listen for actual Android package installer verification result on Activity resume
-  useEffect(() => {
-    if (!isOpen) return;
-    const prevVerify = (window as any).onApkInstallVerificationResult;
-    (window as any).onApkInstallVerificationResult = (payload: any) => {
-      setAwaitingInstallConfirm(false);
-      refreshInstalledInfo();
-      if (payload?.verified) {
-        setFeedback({
-          type: 'success',
-          text: 'Update installed.',
-        });
-      } else if (payload?.pendingUserAction) {
-        setAwaitingInstallConfirm(true);
-        setFeedback({
-          type: 'warn',
-          text: 'Confirm the Android "Install" prompt to complete the update.',
-        });
-      } else if (payload?.error) {
-        setFeedback({
-          type: 'error',
-          text: String(payload.error),
-        });
-      } else if (payload?.cancelled) {
-        setFeedback({
-          type: 'warn',
-          text: 'Android installation did not complete. Tap UPDATE NOW to resume.',
-        });
-      }
-    };
-    const onFocus = () => {
-      if (awaitingInstallConfirm) {
-        const latest = refreshInstalledInfo();
-        if (manifest && latest.versionCode >= manifest.latestVersionCode) {
-          setAwaitingInstallConfirm(false);
-          setFeedback({
-            type: 'success',
-            text: 'Update installed.',
-          });
-        }
-      }
-    };
-    window.addEventListener('focus', onFocus);
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      (window as any).onApkInstallVerificationResult = prevVerify;
-    };
-  }, [isOpen, awaitingInstallConfirm, manifest]);
-
   const handleSearchUpdate = async (overrideOrigin?: string) => {
     setChecking(true);
     setFeedback(null);
     const activeOrigin = resolveRemoteOrigin(overrideOrigin);
 
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error(OFFLINE_UPDATE_ERROR_MESSAGE);
+      }
       const currentInstalled = refreshInstalledInfo();
       if (isNativeApk && typeof bridge?.checkForUpdates === 'function') {
         const res = await new Promise<any>((resolve, reject) => {
           const prev = (window as any).onUpdateManifestResult;
           const timer = setTimeout(() => {
             (window as any).onUpdateManifestResult = prev;
-            reject(new Error('Update check timed out. Check your internet connection.'));
+            reject(new Error(OFFLINE_UPDATE_ERROR_MESSAGE));
           }, 25000);
 
           (window as any).onUpdateManifestResult = (payload: any) => {
@@ -214,11 +207,19 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         });
 
         if (!res?.ok || !res.manifest) {
-          throw new Error(res?.error || 'Unable to reach NABZ update server');
+          if (res?.offline || isOfflineOrNetworkError(res?.error)) {
+            throw new Error(OFFLINE_UPDATE_ERROR_MESSAGE);
+          }
+          throw new Error(res?.error || OFFLINE_UPDATE_ERROR_MESSAGE);
         }
         const m = res.manifest as UpdateManifest;
-        const instCode = Number(res.installedVersionCode || currentInstalled.versionCode);
-        const instName = String(res.installedVersion || currentInstalled.versionName);
+        const { appliedCode, appliedVersion } = readEffectiveReleaseState();
+        const instCode = Math.max(Number(res.installedVersionCode || currentInstalled.versionCode), appliedCode);
+        const baseName = String(res.installedVersion || currentInstalled.versionName);
+        const instName =
+          compareVersions(appliedVersion, baseName) > 0 && instCode >= Number(res.installedVersionCode || 0)
+            ? appliedVersion
+            : baseName;
         setManifest(m);
         setInstalledInfo((prev) => ({
           ...prev,
@@ -250,7 +251,8 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           )
         );
         let parsedManifest: UpdateManifest | null = null;
-        let lastErr = 'Update server unavailable. Please try again later.';
+        let lastErr = OFFLINE_UPDATE_ERROR_MESSAGE;
+        let sawNetworkFailure = false;
 
         for (const url of candidates) {
           try {
@@ -272,12 +274,19 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
               lastErr = 'Update server unavailable. Please try again later.';
             }
           } catch (e: any) {
+            if (isOfflineOrNetworkError(e)) {
+              sawNetworkFailure = true;
+            }
             lastErr = e?.message || lastErr;
           }
         }
 
         if (!parsedManifest) {
-          throw new Error(lastErr);
+          throw new Error(
+            sawNetworkFailure || (typeof navigator !== 'undefined' && navigator.onLine === false)
+              ? OFFLINE_UPDATE_ERROR_MESSAGE
+              : lastErr
+          );
         }
         setManifest(parsedManifest);
         onManifestUpdated?.(
@@ -287,10 +296,12 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         );
       }
     } catch (err: any) {
-      const msg = err?.message || 'Update server unavailable. Please try again later.';
+      const msg = err?.message || OFFLINE_UPDATE_ERROR_MESSAGE;
       setFeedback({
         type: 'error',
-        text: /login|sign in|cloud run|html|404/i.test(msg)
+        text: isOfflineOrNetworkError(msg)
+          ? OFFLINE_UPDATE_ERROR_MESSAGE
+          : /login|sign in|cloud run|html|404/i.test(msg)
           ? 'Update server unavailable. Please try again later.'
           : msg,
       });
@@ -307,10 +318,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
 
   if (!isOpen) return null;
 
-  const currentCode = installedInfo.versionCode || WEB_DEFAULT_VERSION_CODE;
-  const hasApkUpdate = Boolean(manifest && manifest.latestVersionCode > currentCode);
-  const isMandatoryApkUpdate = Boolean(
-    hasApkUpdate &&
+  const { appliedCode } = readEffectiveReleaseState();
+  const currentCode = Math.max(installedInfo.versionCode || WEB_DEFAULT_VERSION_CODE, appliedCode);
+  const hasReleaseUpdate = Boolean(manifest && manifest.latestVersionCode > currentCode);
+  const isMandatoryUpdate = Boolean(
+    hasReleaseUpdate &&
       manifest &&
       (manifest.mandatory ||
         (typeof manifest.minSupportedVersionCode === 'number' &&
@@ -337,143 +349,87 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
       hasConfigBundleContentChanged(manifest.configBundle, activeServers, activePayloads)
   );
   const hasConfigUpdate = Boolean(hasVersionConfigUpdate || hasBundleDiff);
-  const hasUpdateFound = Boolean(hasApkUpdate || hasConfigUpdate);
+  const hasUpdateFound = Boolean(hasReleaseUpdate || hasConfigUpdate);
 
   const handleUpdateNow = async () => {
     if (!manifest) return;
     const activeOrigin = resolveRemoteOrigin();
     setUpdatingNow(true);
     setFeedback(null);
-    setApkProgressPct(0);
 
     try {
-      // 1. Apply verified configuration update if newer config exists
-      if (hasConfigUpdate) {
-        if (isNativeApk && typeof bridge?.downloadAndApplyConfig === 'function') {
-          const result = await new Promise<any>((resolve, reject) => {
-            const prev = (window as any).onConfigUpdateResult;
-            const timer = setTimeout(() => {
-              (window as any).onConfigUpdateResult = prev;
-              reject(new Error('Configuration download timed out'));
-            }, 20000);
-            (window as any).onConfigUpdateResult = (payload: any) => {
-              clearTimeout(timer);
-              (window as any).onConfigUpdateResult = prev;
-              resolve(payload);
-            };
-            bridge.downloadAndApplyConfig(activeOrigin);
-          });
-
-          if (!result?.ok || !result.configBundle) {
-            throw new Error(result?.error || 'Configuration verification failed');
-          }
-          const verified = await validateConfigBundleBrowser(result.configBundle);
-          if (!verified.ok) throw new Error(verified.error);
-          onApplyConfigBundle?.(verified.bundle);
-          onUpdateSuccess(verified.bundle.version);
-          refreshInstalledInfo();
-        } else if (manifest.configBundle) {
-          const verified = await validateConfigBundleBrowser(manifest.configBundle);
-          if (!verified.ok) throw new Error(verified.error);
-          try {
-            localStorage.removeItem('nabz_backup_config_v1');
-            localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
-            localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
-          } catch {}
-          try {
-            localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
-          } catch {}
-          onApplyConfigBundle?.(verified.bundle);
-          onUpdateSuccess(verified.bundle.version);
-          refreshInstalledInfo();
-        }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error(OFFLINE_UPDATE_ERROR_MESSAGE);
       }
 
-      // 2. Download, verify SHA-256 + signing cert + package ID, and launch Android installer if APK update exists
-      if (hasApkUpdate) {
-        if (isNativeApk && typeof bridge?.downloadAndInstallApk === 'function') {
-          const apkPath = manifest.apkUrl || '/updates/latest.apk';
-          const fullApkUrl = joinUpdateUrl(activeOrigin, apkPath);
-          const expectedSha = manifest.apkSha256 || '';
-          const expectedCert = manifest.signingCertSha256 || '';
+      let appliedVersion = manifest.latestVersion || manifest.configVersion || currentVersion;
 
-          const prevProgress = (window as any).onApkDownloadProgress;
-          (window as any).onApkDownloadProgress = (pct: number) => {
-            setApkProgressPct(Math.max(0, Math.min(100, Number(pct) || 0)));
+      // Perform lightweight background OTA update (config bundle + servers/payloads + release state)
+      // without downloading a full APK or triggering manual Android installer prompts.
+      if (isNativeApk && typeof bridge?.downloadAndApplyConfig === 'function') {
+        const result = await new Promise<any>((resolve, reject) => {
+          const prev = (window as any).onConfigUpdateResult;
+          const timer = setTimeout(() => {
+            (window as any).onConfigUpdateResult = prev;
+            reject(new Error(OFFLINE_UPDATE_ERROR_MESSAGE));
+          }, 20000);
+          (window as any).onConfigUpdateResult = (payload: any) => {
+            clearTimeout(timer);
+            (window as any).onConfigUpdateResult = prev;
+            resolve(payload);
           };
-
-          const installRes = await new Promise<any>((resolve, reject) => {
-            const prevRes = (window as any).onApkInstallResult;
-            const timer = setTimeout(() => {
-              (window as any).onApkInstallResult = prevRes;
-              (window as any).onApkDownloadProgress = prevProgress;
-              reject(new Error('APK download timed out'));
-            }, 90000);
-            (window as any).onApkInstallResult = (payload: any) => {
-              clearTimeout(timer);
-              (window as any).onApkInstallResult = prevRes;
-              (window as any).onApkDownloadProgress = prevProgress;
-              resolve(payload);
-            };
-            bridge.downloadAndInstallApk(fullApkUrl, expectedSha, expectedCert);
-          });
-
-          if (!installRes?.ok) {
-            throw new Error(installRes?.error || 'APK verification or download failed.');
-          }
-
-          if (installRes.requiresInstallPermission) {
-            setApkProgressPct(100);
-            setFeedback({
-              type: 'warn',
-              needsInstallPerm: true,
-              text: 'APK verified! Enable "Allow from this source" in Settings, then tap UPDATE NOW to finish installing.',
-            });
-            return;
-          }
-
-          setApkProgressPct(100);
-          setAwaitingInstallConfirm(true);
-          refreshInstalledInfo();
-          if (installRes.backgroundCommitted) {
-            setFeedback({
-              type: 'success',
-              text: 'Update verified and installing automatically in the background.',
-            });
-          } else {
-            setFeedback({
-              type: 'warn',
-              text: 'Confirm the Android "Install" prompt to complete the update.',
-            });
-          }
-          return;
-        }
-
-        const link = document.createElement('a');
-        link.href = joinUpdateUrl(activeOrigin, manifest.apkUrl || '/updates/latest.apk');
-        link.download = `nabz-tunnel-vpn-v${manifest.latestVersion}.apk`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setApkProgressPct(100);
-        setFeedback({
-          type: 'warn',
-          text: 'APK installer download started in your browser. Open the downloaded file on Android to complete installation.',
+          bridge.downloadAndApplyConfig(activeOrigin);
         });
-        return;
+
+        if (!result?.ok || !result.configBundle) {
+          throw new Error(result?.error || 'Background update failed. Please try again.');
+        }
+        const verified = await validateConfigBundleBrowser(result.configBundle);
+        if (!verified.ok) throw new Error(verified.error);
+        appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
+        onApplyConfigBundle?.(verified.bundle);
+      } else if (manifest.configBundle) {
+        const verified = await validateConfigBundleBrowser(manifest.configBundle);
+        if (!verified.ok) throw new Error(verified.error);
+        appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
+        try {
+          localStorage.removeItem('nabz_backup_config_v1');
+          localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
+          localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
+          localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
+        } catch {}
+        onApplyConfigBundle?.(verified.bundle);
       }
+
+      const nextReleaseCode = Math.max(currentCode, Number(manifest.latestVersionCode || currentCode));
+      try {
+        localStorage.setItem(APPLIED_RELEASE_CODE_STORAGE_KEY, String(nextReleaseCode));
+        localStorage.setItem(APPLIED_RELEASE_VERSION_STORAGE_KEY, appliedVersion);
+      } catch {}
 
       try {
         bridge?.clearUpdateNotification?.();
       } catch {}
+
+      setInstalledInfo((prev) => ({
+        ...prev,
+        versionCode: nextReleaseCode,
+        versionName: appliedVersion,
+        storedConfigVersion: appliedVersion,
+      }));
+      onUpdateSuccess(appliedVersion);
+      onManifestUpdated?.(manifest, nextReleaseCode, appliedVersion);
+      refreshInstalledInfo();
       setFeedback({
         type: 'success',
-        text: 'Update applied successfully.',
+        text: `Updated to v${appliedVersion}.`,
       });
+      showFloatingUpdateSuccess('Update Success');
     } catch (err: any) {
+      const msg = err?.message || 'Update failed. Please try again.';
       setFeedback({
         type: 'error',
-        text: err?.message || 'Update failed. Please try again.',
+        text: isOfflineOrNetworkError(msg) ? OFFLINE_UPDATE_ERROR_MESSAGE : msg,
       });
     } finally {
       setUpdatingNow(false);
@@ -489,11 +445,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   const updateStatusLabel = checking
     ? 'Checking...'
     : updatingNow
-    ? 'Downloading update'
+    ? 'Updating...'
     : feedback?.type === 'error'
     ? 'Update failed'
     : hasUpdateFound
-    ? isMandatoryApkUpdate
+    ? isMandatoryUpdate
       ? 'Mandatory Update'
       : 'Update available'
     : 'Up to date';
@@ -514,7 +470,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
 
         {/* Top Royal Blue Header */}
         <header className="bg-gradient-to-r from-[#042474] via-[#0a3ea6] to-[#042474] text-white px-3.5 py-3 flex items-center justify-between shadow-md relative z-20 shrink-0">
-          {!isMandatoryApkUpdate ? (
+          {!isMandatoryUpdate ? (
             <button
               type="button"
               onClick={onClose}
@@ -531,6 +487,17 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
 
           <div className="w-9" aria-hidden="true" />
         </header>
+
+        {localSuccessPopup && (
+          <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[120] pointer-events-none px-4">
+            <div className="pointer-events-auto flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 text-white shadow-2xl border border-emerald-300/60">
+              <ShieldCheck className="w-5 h-5 text-white shrink-0" />
+              <span className="text-sm font-extrabold tracking-wide whitespace-nowrap">
+                {localSuccessPopup}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-4 pt-4 pb-4 flex flex-col items-center justify-between gap-3 relative z-10">
@@ -587,7 +554,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
               </div>
             </div>
 
-            {/* Update Available card (without update details or release notes) */}
+            {/* Update Available card */}
             {hasUpdateFound && manifest ? (
               <div className="w-full space-y-3 pt-0.5">
                 <div className="w-full rounded-2xl bg-white border-2 border-[#7eb2ff] shadow-md overflow-hidden text-left">
@@ -595,28 +562,20 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                     <div className="flex items-center gap-2">
                       <Megaphone className="w-5 h-5 text-white -rotate-12 shrink-0" />
                       <span className="text-sm font-extrabold tracking-wide">
-                        {isMandatoryApkUpdate ? 'Mandatory Update Required' : 'Update Available'}
+                        {isMandatoryUpdate ? 'Mandatory Update Required' : 'Update Available'}
                       </span>
                     </div>
-                    {isMandatoryApkUpdate && (
+                    {isMandatoryUpdate && (
                       <span className="px-2 py-0.5 rounded bg-rose-500 text-white text-[10px] font-black uppercase">
                         Required
                       </span>
                     )}
                   </div>
 
-                  {updatingNow && hasApkUpdate && (
-                    <div className="p-3.5 space-y-1">
-                      <div className="flex justify-between text-[11px] font-mono text-slate-600">
-                        <span>Downloading update...</span>
-                        <span>{apkProgressPct}%</span>
-                      </div>
-                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div
-                          className="h-2 bg-gradient-to-r from-[#006be6] to-[#16a34a] rounded-full transition-all duration-150"
-                          style={{ width: `${apkProgressPct}%` }}
-                        />
-                      </div>
+                  {updatingNow && (
+                    <div className="px-4 py-3 flex items-center gap-2.5 text-xs font-bold text-[#0552cc]">
+                      <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                      <span>Applying update in background...</span>
                     </div>
                   )}
                 </div>
@@ -635,38 +594,6 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>{feedback.text}</span>
                     </div>
-                    {feedback.needsInstallPerm && typeof bridge?.openUnknownSourcesSettings === 'function' && (
-                      <button
-                        type="button"
-                        onClick={() => bridge.openUnknownSourcesSettings()}
-                        className="w-full py-1.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Settings className="w-3.5 h-3.5" />
-                        <span>Allow Package Installer Permission</span>
-                      </button>
-                    )}
-                    {feedback.type === 'error' && hasApkUpdate && manifest && (
-                      typeof bridge?.openExternalDownload === 'function' ? (
-                        <button
-                          type="button"
-                          onClick={() => bridge.openExternalDownload('apk')}
-                          className="w-full py-1.5 px-3 rounded-lg bg-[#0450c8] hover:bg-[#003a9e] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Installer in Browser</span>
-                        </button>
-                      ) : (
-                        <a
-                          href={joinUpdateUrl(resolveRemoteOrigin(), manifest.apkUrl || '/updates/latest.apk')}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="w-full py-1.5 px-3 rounded-lg bg-[#0450c8] hover:bg-[#003a9e] text-white font-bold flex items-center justify-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Installer in Browser</span>
-                        </a>
-                      )
-                    )}
                   </div>
                 )}
 
@@ -676,14 +603,12 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   disabled={updatingNow || checking}
                   className="w-full py-3 px-6 rounded-full bg-gradient-to-r from-[#006be6] via-[#0450c8] to-[#003a9e] hover:opacity-95 disabled:opacity-60 text-white font-black text-base tracking-wide shadow-lg flex items-center justify-center gap-2.5 active:scale-[0.99] transition cursor-pointer"
                 >
-                  <Download className="w-5 h-5" />
-                  <span>
-                    {updatingNow
-                      ? hasApkUpdate && apkProgressPct > 0
-                        ? `DOWNLOADING (${apkProgressPct}%)`
-                        : 'DOWNLOADING UPDATE...'
-                      : 'UPDATE NOW'}
-                  </span>
+                  {updatingNow ? (
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Download className="w-5 h-5" />
+                  )}
+                  <span>{updatingNow ? 'UPDATING IN BACKGROUND...' : 'UPDATE NOW'}</span>
                 </button>
               </div>
             ) : (
