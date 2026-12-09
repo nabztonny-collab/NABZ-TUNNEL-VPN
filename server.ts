@@ -1173,6 +1173,45 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
   });
 
+  // 8b. SSRF-GUARDED HTTPS V2RAY SUBSCRIPTION IMPORTER
+  app.post('/api/v2ray/import-subscription', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const fallbackCountryCode =
+      typeof req.body?.countryCode === 'string' ? req.body.countryCode.trim().toUpperCase() : undefined;
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Missing HTTPS V2Ray subscription URL' });
+    }
+    const validation = await validatePublicHttpsUrl(rawUrl);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
+    }
+    try {
+      const resp = await fetch(validation.url.href, {
+        method: 'GET',
+        headers: {
+          'User-Agent': `NabzTunnelClient/${APP_VERSION}`,
+          Accept: 'text/plain, application/octet-stream, */*',
+        },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) {
+        return res.status(502).json({ error: `Subscription server returned HTTP ${resp.status}` });
+      }
+      const text = (await resp.text()).slice(0, 262144);
+      const { parseBulkTunnelInput } = await import('./src/utils/tunnelParser');
+      const parsed = parseBulkTunnelInput(text, fallbackCountryCode);
+      if (parsed.servers.length === 0) {
+        return res.status(400).json({
+          error: parsed.errors[0] || 'Subscription did not contain any supported VLESS, Trojan, or Hysteria2 URIs.',
+        });
+      }
+      return res.json({ ok: true, servers: parsed.servers });
+    } catch (err: any) {
+      return res.status(502).json({ error: err?.message || 'Unable to fetch subscription URL' });
+    }
+  });
+
   // 9. BOUNDED SPEED TEST DOWNLOAD & UPLOAD ENDPOINTS
   app.get('/api/speedtest/chunk', (req, res) => {
     const rawSize = req.query.size;

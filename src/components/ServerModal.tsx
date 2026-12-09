@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { VPNServer } from '../types/vpn';
 import { OperatorIcon } from './OperatorIcon';
-import { parseTunnelUriToServer } from '../utils/tunnelParser';
+import { buildManualV2RayServer, parseBulkTunnelInput } from '../utils/tunnelParser';
 import { getEffectiveUpdateOrigin, isNativeAndroidRuntime } from '../utils/updateOrigin';
 
 interface ServerModalProps {
@@ -23,9 +23,25 @@ interface ServerModalProps {
   onSelectServer: (server: VPNServer) => void;
   onTogglePinServer?: (id: string) => void;
   onAddCustomServer?: (server: VPNServer) => void;
+  onAddCustomServers?: (servers: VPNServer[]) => void;
   onRemoveCustomServer?: (id: string) => void;
   isLocked?: boolean;
 }
+
+const REGION_OPTIONS = [
+  { code: 'UG', label: 'Uganda (UG)' },
+  { code: 'KE', label: 'Kenya (KE)' },
+  { code: 'ZA', label: 'South Africa (ZA)' },
+  { code: 'DE', label: 'Germany (DE)' },
+  { code: 'GB', label: 'United Kingdom (GB)' },
+  { code: 'NL', label: 'Netherlands (NL)' },
+  { code: 'US', label: 'United States (US)' },
+  { code: 'SG', label: 'Singapore (SG)' },
+  { code: 'MD', label: 'Moldova • Ad-Free YT (MD)' },
+  { code: 'AL', label: 'Albania • Ad-Free YT (AL)' },
+  { code: 'RO', label: 'Romania (RO)' },
+  { code: 'FR', label: 'France (FR)' },
+];
 
 export const ServerModal: React.FC<ServerModalProps> = ({
   isOpen,
@@ -35,14 +51,26 @@ export const ServerModal: React.FC<ServerModalProps> = ({
   gateways,
   onSelectServer,
   onAddCustomServer,
+  onAddCustomServers,
   onRemoveCustomServer,
   isLocked = false,
 }) => {
   const [probingBest, setProbingBest] = useState(false);
   const [livePings, setLivePings] = useState<Record<string, number>>({});
   const [showV2RayImport, setShowV2RayImport] = useState(false);
+  const [importTab, setImportTab] = useState<'uri' | 'manual'>('uri');
   const [v2rayUriInput, setV2RayUriInput] = useState('');
+  const [importingSub, setImportingSub] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+
+  const [manualProto, setManualProto] = useState<'vless-ws-tls' | 'vless-tls' | 'trojan-tls'>('vless-ws-tls');
+  const [manualHost, setManualHost] = useState('');
+  const [manualPort, setManualPort] = useState('443');
+  const [manualSecret, setManualSecret] = useState('');
+  const [manualPath, setManualPath] = useState('/ws');
+  const [manualCountry, setManualCountry] = useState('DE');
+  const [manualName, setManualName] = useState('');
 
   const bridge = typeof window !== 'undefined' ? (window as any).AndroidVpn : undefined;
   const apiBase = isNativeAndroidRuntime() ? getEffectiveUpdateOrigin() : '';
@@ -73,19 +101,140 @@ export const ServerModal: React.FC<ServerModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleImportV2Ray = () => {
+  const commitImportedServers = (imported: VPNServer[]) => {
+    if (imported.length === 0) return;
+    if (onAddCustomServers) {
+      onAddCustomServers(imported);
+    } else if (onAddCustomServer) {
+      imported.forEach((s) => onAddCustomServer(s));
+    }
+    setV2RayUriInput('');
+    setManualHost('');
+    setManualSecret('');
+    setManualName('');
+    setShowV2RayImport(false);
     setImportError(null);
-    const parsed = parseTunnelUriToServer(v2rayUriInput);
+    setImportNotice(
+      imported.length === 1
+        ? `Added ${imported[0].name} and ready to connect.`
+        : `Imported ${imported.length} V2Ray servers.`
+    );
+    if (!isLocked) {
+      onSelectServer(imported[0]);
+    }
+  };
+
+  const fetchSubscriptionRemote = async (urlStr: string): Promise<string> => {
+    if (typeof bridge?.fetchV2RaySubscription === 'function') {
+      const prevCb = (window as any).onV2RaySubscriptionResult;
+      return await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          (window as any).onV2RaySubscriptionResult = prevCb;
+          reject(new Error('Subscription request timed out after 10 seconds.'));
+        }, 10_000);
+        (window as any).onV2RaySubscriptionResult = (res: any) => {
+          clearTimeout(timer);
+          (window as any).onV2RaySubscriptionResult = prevCb;
+          if (res?.ok && typeof res.text === 'string') {
+            resolve(res.text);
+          } else {
+            reject(new Error(res?.error || 'Could not download subscription from host.'));
+          }
+        };
+        bridge.fetchV2RaySubscription(urlStr);
+      });
+    }
+
+    const r = await fetch(`${apiBase}/api/v2ray/import-subscription`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: urlStr }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d?.ok) {
+      throw new Error(d?.error || `Subscription request failed (${r.status})`);
+    }
+    if (Array.isArray(d.servers) && d.servers.length > 0 && !d.rawText) {
+      throw new Error('__PRE_PARSED__' + JSON.stringify(d.servers));
+    }
+    return typeof d.rawText === 'string' ? d.rawText : '';
+  };
+
+  const handleImportV2Ray = async () => {
+    setImportError(null);
+    setImportNotice(null);
+    const trimmed = v2rayUriInput.trim();
+    if (!trimmed) {
+      setImportError('Paste vless://, trojan://, hy2:// URIs, Base64 text, or an HTTPS subscription URL.');
+      return;
+    }
+
+    // Check if user entered a single https:// subscription URL
+    const isSingleSubUrl =
+      /^https:\/\/[^\s@]+$/i.test(trimmed) && !trimmed.includes('\n');
+
+    if (isSingleSubUrl) {
+      setImportingSub(true);
+      try {
+        const subText = await fetchSubscriptionRemote(trimmed);
+        const parsed = parseBulkTunnelInput(subText, manualCountry);
+        if (parsed.servers.length === 0) {
+          setImportError(parsed.errors[0] || 'Subscription URL returned no valid V2Ray URIs.');
+          return;
+        }
+        commitImportedServers(parsed.servers);
+      } catch (err: any) {
+        if (String(err?.message || '').startsWith('__PRE_PARSED__')) {
+          try {
+            const list = JSON.parse(String(err.message).slice('__PRE_PARSED__'.length));
+            if (Array.isArray(list) && list.length > 0) {
+              commitImportedServers(list);
+              return;
+            }
+          } catch {}
+        }
+        setImportError(err?.message || 'Failed to import V2Ray subscription URL.');
+      } finally {
+        setImportingSub(false);
+      }
+      return;
+    }
+
+    const bulk = parseBulkTunnelInput(trimmed, manualCountry);
+    if (bulk.servers.length === 0) {
+      setImportError(bulk.errors[0] || 'No valid V2Ray URI found.');
+      return;
+    }
+    commitImportedServers(bulk.servers);
+  };
+
+  const handleSaveManualV2Ray = () => {
+    setImportError(null);
+    setImportNotice(null);
+    const parsed = buildManualV2RayServer({
+      protocol: manualProto,
+      host: manualHost,
+      port: Number(manualPort || 443),
+      secret: manualSecret,
+      path: manualPath,
+      name: manualName,
+      countryCode: manualCountry,
+    });
     if (!parsed.ok) {
       setImportError(parsed.error);
       return;
     }
-    onAddCustomServer?.(parsed.server);
-    setV2RayUriInput('');
-    setShowV2RayImport(false);
-    if (!isLocked) {
-      onSelectServer(parsed.server);
-    }
+    commitImportedServers([parsed.server]);
+  };
+
+  const openSetupForSlot = (srv: VPNServer) => {
+    if (isLocked || (!onAddCustomServer && !onAddCustomServers)) return;
+    setImportError(null);
+    setImportNotice(null);
+    setManualCountry((srv.countryCode || 'UG').toUpperCase());
+    setManualName(`${srv.country || srv.name} V2Ray`);
+    setImportTab('manual');
+    setShowV2RayImport(true);
   };
 
   const handleProbeAll = async () => {
@@ -167,11 +316,12 @@ export const ServerModal: React.FC<ServerModalProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {onAddCustomServer && (
+            {(onAddCustomServer || onAddCustomServers) && (
               <button
                 type="button"
                 onClick={() => {
                   setImportError(null);
+                  setImportNotice(null);
                   setShowV2RayImport((v) => !v);
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-[#ab1d96]/10 text-[#ab1d96] hover:bg-[#ab1d96]/20 transition cursor-pointer"
@@ -192,29 +342,155 @@ export const ServerModal: React.FC<ServerModalProps> = ({
         </div>
 
         {showV2RayImport && (
-          <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
-            <label className="block text-[11px] font-bold text-slate-700">
-              Import V2Ray Server URI (vless://, trojan://, hy2://)
-            </label>
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                value={v2rayUriInput}
-                onChange={(e) => setV2RayUriInput(e.target.value)}
-                placeholder="vless://uuid@host:443?type=ws&sni=..."
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96]"
-              />
+          <div className="px-3.5 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5 shrink-0">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleImportV2Ray}
-                className="px-3 py-1.5 rounded-lg bg-[#ab1d96] text-white text-xs font-bold hover:opacity-90 transition cursor-pointer shrink-0"
+                onClick={() => {
+                  setImportError(null);
+                  setImportTab('uri');
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                  importTab === 'uri'
+                    ? 'bg-[#ab1d96] text-white'
+                    : 'bg-white border border-slate-200 text-slate-600'
+                }`}
               >
-                Save
+                URI / Subscription
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportError(null);
+                  setImportTab('manual');
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                  importTab === 'manual'
+                    ? 'bg-[#ab1d96] text-white'
+                    : 'bg-white border border-slate-200 text-slate-600'
+                }`}
+              >
+                Host &amp; UUID Setup
               </button>
             </div>
+
+            {importTab === 'uri' ? (
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold text-slate-600">
+                  Paste single/multiple V2Ray links (`vless://`, `trojan://`, `hy2://`), Base64 config, or an `https://` subscription URL
+                </label>
+                <textarea
+                  rows={3}
+                  value={v2rayUriInput}
+                  onChange={(e) => setV2RayUriInput(e.target.value)}
+                  placeholder={'vless://uuid@your-vps.example.com:443?type=ws&security=tls&path=%2Fws#Node\nor https://sub.yourdomain.com/v2ray'}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96]"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-medium text-slate-500">
+                    Self-host guide: deploy/install-v2ray-node.sh
+                  </span>
+                  <button
+                    type="button"
+                    disabled={importingSub}
+                    onClick={handleImportV2Ray}
+                    className="px-3 py-1.5 rounded-lg bg-[#ab1d96] text-white text-xs font-bold hover:opacity-90 transition cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {importingSub ? 'Fetching...' : 'Import V2Ray'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={manualProto}
+                    onChange={(e) =>
+                      setManualProto(e.target.value as 'vless-ws-tls' | 'vless-tls' | 'trojan-tls')
+                    }
+                    className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white focus:outline-none focus:border-[#ab1d96]"
+                  >
+                    <option value="vless-ws-tls">VLESS-WS-TLS</option>
+                    <option value="vless-tls">VLESS-TLS</option>
+                    <option value="trojan-tls">Trojan-TLS</option>
+                  </select>
+                  <select
+                    value={manualCountry}
+                    onChange={(e) => setManualCountry(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white focus:outline-none focus:border-[#ab1d96]"
+                  >
+                    {REGION_OPTIONS.map((r) => (
+                      <option key={r.code} value={r.code}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    value={manualHost}
+                    onChange={(e) => setManualHost(e.target.value)}
+                    placeholder="v2.yourdomain.com"
+                    className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96]"
+                  />
+                  <input
+                    type="number"
+                    value={manualPort}
+                    onChange={(e) => setManualPort(e.target.value)}
+                    placeholder="443"
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96]"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={manualSecret}
+                  onChange={(e) => setManualSecret(e.target.value)}
+                  placeholder={
+                    manualProto === 'trojan-tls'
+                      ? 'Trojan Password'
+                      : 'UUID (e.g. xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)'
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96]"
+                />
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    value={manualPath}
+                    onChange={(e) => setManualPath(e.target.value)}
+                    placeholder="/ws"
+                    disabled={manualProto !== 'vless-ws-tls'}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96] disabled:bg-slate-100"
+                  />
+                  <input
+                    type="text"
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    placeholder="Display Name (optional)"
+                    className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:border-[#ab1d96]"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSaveManualV2Ray}
+                    className="px-3 py-1.5 rounded-lg bg-[#ab1d96] text-white text-xs font-bold hover:opacity-90 transition cursor-pointer"
+                  >
+                    Save V2Ray Node
+                  </button>
+                </div>
+              </div>
+            )}
+
             {importError && (
               <p className="text-[11px] font-semibold text-rose-600">{importError}</p>
             )}
+          </div>
+        )}
+
+        {importNotice && (
+          <div className="px-3.5 py-2 bg-emerald-50 border-b border-emerald-200 text-xs font-bold text-emerald-800 shrink-0">
+            {importNotice}
           </div>
         )}
 
@@ -230,7 +506,6 @@ export const ServerModal: React.FC<ServerModalProps> = ({
           {unifiedServers.map((srv) => {
             const isSelected = srv.id === selectedServer.id;
             const isUnavailable = !srv.provisioned || (srv.id !== 'auto-select' && !srv.ip);
-            const disabled = isLocked || isUnavailable;
             const ping = livePings[srv.id] ?? srv.latencyMs;
             const isV2Ray =
               srv.tunnelMode === 'vless-ws-tls' ||
@@ -246,12 +521,15 @@ export const ServerModal: React.FC<ServerModalProps> = ({
               ? 'Ad-Block'
               : 'DNS Shield';
 
+            const canConfigureSlot =
+              isUnavailable && !isLocked && Boolean(onAddCustomServer || onAddCustomServers);
+
             return (
               <div
                 key={srv.id}
                 className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 rounded-lg transition ${
                   isUnavailable
-                    ? 'opacity-55 bg-slate-50/70'
+                    ? 'opacity-70 bg-slate-50/70 hover:bg-slate-100/70'
                     : isLocked
                     ? isSelected
                       ? 'bg-emerald-50/70'
@@ -263,14 +541,20 @@ export const ServerModal: React.FC<ServerModalProps> = ({
               >
                 <button
                   type="button"
-                  disabled={disabled}
+                  disabled={isLocked || (isUnavailable && !canConfigureSlot)}
                   onClick={() => {
-                    if (disabled) return;
+                    if (isLocked) return;
+                    if (isUnavailable) {
+                      openSetupForSlot(srv);
+                      return;
+                    }
                     onSelectServer(srv);
                     onClose();
                   }}
                   className={`flex items-center gap-3 min-w-0 flex-1 text-left ${
-                    disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+                    isLocked || (isUnavailable && !canConfigureSlot)
+                      ? 'cursor-not-allowed'
+                      : 'cursor-pointer'
                   }`}
                 >
                   <OperatorIcon
@@ -301,7 +585,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                     </div>
                     <div className="text-xs font-semibold text-[#ab1d96] leading-snug mt-0.5 truncate">
                       {isUnavailable
-                        ? 'Gateway not provisioned on server'
+                        ? 'Not provisioned • Tap to add your V2Ray host/URI'
                         : srv.subtitle || 'Encrypted DNS Resolver'}
                     </div>
                   </div>
@@ -325,7 +609,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                   )}
                   {isSelected && !isUnavailable ? (
                     <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : disabled ? (
+                  ) : isUnavailable || isLocked ? (
                     <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   ) : null}
                 </div>

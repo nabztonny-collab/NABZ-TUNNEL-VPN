@@ -19,7 +19,7 @@
     <link rel="icon" type="image/png" href="./nabz-badge-circle.png" />
     <link rel="icon" href="/favicon.ico" />
     <script>
-      // Apply saved M/D/G theme immediately before first paint (native SharedPreferences -> localStorage)
+      // Apply saved M/D/G/B theme immediately before first paint (native SharedPreferences -> localStorage)
       (function () {
         var mode = 'M';
         try {
@@ -28,10 +28,10 @@
               ? window.AndroidVpn.getTheme()
               : null;
           var stored = nativeTheme || localStorage.getItem('nabz_theme_mode');
-          if (stored === 'D' || stored === 'G' || stored === 'M') {
+          if (stored === 'D' || stored === 'G' || stored === 'B' || stored === 'M') {
             mode = stored;
           }
-          if (nativeTheme && (nativeTheme === 'D' || nativeTheme === 'G' || nativeTheme === 'M')) {
+          if (nativeTheme && (nativeTheme === 'D' || nativeTheme === 'G' || nativeTheme === 'B' || nativeTheme === 'M')) {
             localStorage.setItem('nabz_theme_mode', nativeTheme);
           }
         } catch (e) {}
@@ -40,8 +40,10 @@
             ? 'linear-gradient(180deg, #22112e 0%, #180b21 60%, #0f0615 100%)'
             : mode === 'G'
             ? 'linear-gradient(180deg, #065f46 0%, #044a37 55%, #022c22 100%)'
+            : mode === 'B'
+            ? 'linear-gradient(180deg, #2014ba 0%, #190f99 60%, #120b73 100%)'
             : 'linear-gradient(180deg, #ab1d96 0%, #9b1988 60%, #841373 100%)';
-        var bar = mode === 'D' ? '#22112e' : mode === 'G' ? '#064e3b' : '#ab1d96';
+        var bar = mode === 'D' ? '#22112e' : mode === 'G' ? '#064e3b' : mode === 'B' ? '#2014ba' : '#ab1d96';
         var st = document.createElement('style');
         st.id = 'nabz-init-bg';
         st.textContent =

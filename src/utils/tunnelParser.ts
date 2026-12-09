@@ -20,6 +20,16 @@ const COUNTRY_NAME_MAP: Record<string, { name: string; flag: string }> = {
   CH: { name: 'Switzerland', flag: '🇨🇭' },
   SE: { name: 'Sweden', flag: '🇸🇪' },
   BY: { name: 'Belarus', flag: '🇧🇾' },
+  UG: { name: 'Uganda', flag: '🇺🇬' },
+  KE: { name: 'Kenya', flag: '🇰🇪' },
+  ZA: { name: 'South Africa', flag: '🇿🇦' },
+  NG: { name: 'Nigeria', flag: '🇳🇬' },
+  AE: { name: 'United Arab Emirates', flag: '🇦🇪' },
+  TR: { name: 'Turkey', flag: '🇹🇷' },
+  PL: { name: 'Poland', flag: '🇵🇱' },
+  FI: { name: 'Finland', flag: '🇫🇮' },
+  AU: { name: 'Australia', flag: '🇦🇺' },
+  BR: { name: 'Brazil', flag: '🇧🇷' },
 };
 
 export function isYouTubeAdFreeCountryCode(code: string): boolean {
@@ -44,6 +54,15 @@ export function inferCountryFromText(text: string): {
   if (upper.includes('ROMANIA') || /\bRO\b/.test(upper)) {
     return { code: 'RO', ...COUNTRY_NAME_MAP.RO };
   }
+  if (upper.includes('UGANDA') || upper.includes('KAMPALA') || /\bUG\b/.test(upper)) {
+    return { code: 'UG', ...COUNTRY_NAME_MAP.UG };
+  }
+  if (upper.includes('KENYA') || upper.includes('NAIROBI') || /\bKE\b/.test(upper)) {
+    return { code: 'KE', ...COUNTRY_NAME_MAP.KE };
+  }
+  if (upper.includes('SOUTH AFRICA') || upper.includes('JOHANNESBURG') || /\bZA\b/.test(upper)) {
+    return { code: 'ZA', ...COUNTRY_NAME_MAP.ZA };
+  }
   if (upper.includes('GERMANY') || /\bDE\b/.test(upper)) {
     return { code: 'DE', ...COUNTRY_NAME_MAP.DE };
   }
@@ -61,6 +80,9 @@ export function inferCountryFromText(text: string): {
   }
   if (upper.includes('CANADA') || /\bCA\b/.test(upper)) {
     return { code: 'CA', ...COUNTRY_NAME_MAP.CA };
+  }
+  if (upper.includes('FRANCE') || /\bFR\b/.test(upper)) {
+    return { code: 'FR', ...COUNTRY_NAME_MAP.FR };
   }
   if (upper.includes('UNITED STATES') || /\bUSA\b|\bUS\b/.test(upper)) {
     return { code: 'US', ...COUNTRY_NAME_MAP.US };
@@ -361,3 +383,99 @@ export function parseOvpnTextToServer(
     },
   };
 }
+
+function tryDecodeBase64Text(input: string): string | null {
+  const clean = input.replace(/\s+/g, '');
+  if (!clean || clean.includes('://') || !/^[A-Za-z0-9+/_=-]{12,}$/.test(clean)) {
+    return null;
+  }
+  try {
+    const std = clean.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = std.length % 4;
+    const padded = padLen ? std + '='.repeat(4 - padLen) : std;
+    const bin =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('binary');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export function parseBulkTunnelInput(
+  rawText: string,
+  fallbackCountryCode?: string
+): { servers: VPNServer[]; errors: string[] } {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) {
+    return { servers: [], errors: ['Paste at least one V2Ray URI or subscription text.'] };
+  }
+  const decoded = tryDecodeBase64Text(trimmed);
+  const effectiveText =
+    decoded && /(?:vless|trojan|hy2|hysteria2|hysteria|socks5?):\/\//i.test(decoded)
+      ? decoded
+      : trimmed;
+
+  const lines = effectiveText
+    .split(/[\r\n\s]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const servers: VPNServer[] = [];
+  const errors: string[] = [];
+  let idx = 0;
+
+  for (const line of lines) {
+    if (servers.length >= 64) break;
+    const res = parseTunnelUriToServer(line, fallbackCountryCode);
+    if (res.ok) {
+      idx += 1;
+      servers.push({
+        ...res.server,
+        id: `${res.server.id}-${idx}`,
+      });
+    } else {
+      errors.push(res.error);
+    }
+  }
+
+  return { servers, errors };
+}
+
+export function buildManualV2RayServer(params: {
+  protocol: 'vless-ws-tls' | 'vless-tls' | 'trojan-tls';
+  host: string;
+  port: number;
+  secret: string;
+  path?: string;
+  sni?: string;
+  name?: string;
+  countryCode?: string;
+}): { ok: true; server: VPNServer } | { ok: false; error: string } {
+  const host = params.host.trim();
+  const sni = (params.sni || host).trim();
+  const port = Number(params.port || 443);
+  const secret = params.secret.trim();
+  const wsPath = (params.path || '/ws').trim() || '/';
+  const normalizedPath = wsPath.startsWith('/') ? wsPath : `/${wsPath}`;
+  const label = encodeURIComponent((params.name || '').trim());
+
+  if (!host) return { ok: false, error: 'Enter your V2Ray server domain or public IP.' };
+  if (!secret) {
+    return {
+      ok: false,
+      error: params.protocol === 'trojan-tls' ? 'Enter your Trojan password.' : 'Enter your VLESS UUID.',
+    };
+  }
+
+  const uri =
+    params.protocol === 'trojan-tls'
+      ? `trojan://${encodeURIComponent(secret)}@${host}:${port}?sni=${encodeURIComponent(sni)}${label ? `#${label}` : ''}`
+      : `vless://${encodeURIComponent(secret)}@${host}:${port}?type=${params.protocol === 'vless-ws-tls' ? 'ws' : 'tcp'}&security=tls&sni=${encodeURIComponent(sni)}&path=${encodeURIComponent(normalizedPath)}${label ? `#${label}` : ''}`;
+
+  return parseTunnelUriToServer(uri, params.countryCode);
+}
+

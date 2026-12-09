@@ -24,7 +24,9 @@ import {
 } from '../src/data/vpnData';
 import { generateAppleMobileConfig } from '../src/utils/appleProfileGenerator';
 import {
+  buildManualV2RayServer,
   isYouTubeAdFreeCountryCode,
+  parseBulkTunnelInput,
   parseOvpnTextToServer,
   parseTunnelUriToServer,
 } from '../src/utils/tunnelParser';
@@ -257,6 +259,34 @@ describe('Security, SSRF & Network Utilities', () => {
       assert.equal(hy2.server.tunnelMode, 'hysteria2');
       assert.equal(hy2.server.category, 'hysteria-tunnel');
       assert.equal(hy2.server.youtubeAdFreeRegion, true);
+    }
+
+    const rawBulk = [
+      'vless://11111111-2222-3333-4444-555555555555@185.199.108.153:443?type=ws&path=/ws&sni=ug.example.com#Uganda-Edge',
+      'trojan://strongpass@185.199.109.153:443?sni=ke.example.com#Kenya-Trojan',
+    ].join('\n');
+    const bulkB64 = Buffer.from(rawBulk, 'utf8').toString('base64');
+    const bulkParsed = parseBulkTunnelInput(bulkB64);
+    assert.equal(bulkParsed.servers.length, 2);
+    assert.equal(bulkParsed.servers[0].countryCode, 'UG');
+    assert.equal(bulkParsed.servers[0].tunnelMode, 'vless-ws-tls');
+    assert.equal(bulkParsed.servers[1].countryCode, 'KE');
+    assert.equal(bulkParsed.servers[1].tunnelMode, 'trojan-tls');
+
+    const manualBuilt = buildManualV2RayServer({
+      protocol: 'vless-ws-tls',
+      host: '185.199.108.153',
+      port: 443,
+      secret: '11111111-2222-3333-4444-555555555555',
+      path: '/ws',
+      countryCode: 'UG',
+      name: 'Kampala Relay',
+    });
+    assert.equal(manualBuilt.ok, true);
+    if (manualBuilt.ok) {
+      assert.equal(manualBuilt.server.countryCode, 'UG');
+      assert.equal(manualBuilt.server.tunnelMode, 'vless-ws-tls');
+      assert.equal(manualBuilt.server.provisioned, true);
     }
 
     assert.ok(SERVERS_DATA.length >= 18);

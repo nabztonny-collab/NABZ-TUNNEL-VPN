@@ -112,18 +112,19 @@ function resolveInitialTheme(): AppTheme {
   try {
     const nativeMode = (window as any).AndroidVpn?.getTheme?.();
     const stored = nativeMode || localStorage.getItem('nabz_theme_mode');
-    if (nativeMode === 'D' || nativeMode === 'G' || nativeMode === 'M') {
+    if (nativeMode === 'D' || nativeMode === 'G' || nativeMode === 'B' || nativeMode === 'M') {
       localStorage.setItem('nabz_theme_mode', nativeMode);
     }
     if (stored === 'D') return 'dark';
     if (stored === 'G') return 'green';
+    if (stored === 'B') return 'blue';
     if (stored === 'M') return 'magenta';
   } catch {}
   return 'magenta';
 }
 
-function themeCode(t: AppTheme): 'M' | 'D' | 'G' {
-  return t === 'dark' ? 'D' : t === 'green' ? 'G' : 'M';
+function themeCode(t: AppTheme): 'M' | 'D' | 'G' | 'B' {
+  return t === 'dark' ? 'D' : t === 'green' ? 'G' : t === 'blue' ? 'B' : 'M';
 }
 
 function getThemeGradient(t: AppTheme): string {
@@ -132,6 +133,9 @@ function getThemeGradient(t: AppTheme): string {
   }
   if (t === 'green') {
     return 'linear-gradient(180deg, #065f46 0%, #044a37 55%, #022c22 100%)';
+  }
+  if (t === 'blue') {
+    return 'linear-gradient(180deg, #2014ba 0%, #190f99 60%, #120b73 100%)';
   }
   return 'linear-gradient(180deg, #ab1d96 0%, #9b1988 60%, #841373 100%)';
 }
@@ -351,7 +355,14 @@ function NabzMainApp() {
   useEffect(() => {
     const code = themeCode(theme);
     const bg = getThemeGradient(theme);
-    const bar = theme === 'dark' ? '#22112e' : theme === 'green' ? '#064e3b' : '#ab1d96';
+    const bar =
+      theme === 'dark'
+        ? '#22112e'
+        : theme === 'green'
+        ? '#064e3b'
+        : theme === 'blue'
+        ? '#2014ba'
+        : '#ab1d96';
     try {
       localStorage.setItem('nabz_theme_mode', code);
       document.documentElement.style.background = bg;
@@ -1683,19 +1694,35 @@ function NabzMainApp() {
     });
   };
 
-  const handleAddCustomServer = (srv: VPNServer) => {
+  const handleAddCustomServers = (items: VPNServer[]) => {
+    if (!items || items.length === 0) return;
+    const validItems = items.filter((s) => s && s.id && s.ip);
+    if (validItems.length === 0) return;
     try {
       const existing = loadSavedCustomServers();
-      const next = [srv, ...existing.filter((x) => x.id !== srv.id)];
+      const incomingIds = new Set(validItems.map((x) => x.id));
+      const next = [...validItems, ...existing.filter((x) => !incomingIds.has(x.id))].slice(0, 64);
       localStorage.setItem(CUSTOM_SERVERS_STORAGE_KEY, JSON.stringify(next));
     } catch {}
     setServersList((prev) => {
-      const filtered = prev.filter((x) => x.id !== srv.id);
-      const nextList = [filtered[0], srv, ...filtered.slice(1)].filter(Boolean);
+      const incomingIds = new Set(validItems.map((x) => x.id));
+      const filtered = prev.filter((x) => !incomingIds.has(x.id));
+      const head = filtered[0] ? [filtered[0]] : [];
+      const tail = filtered.slice(1);
+      const nextList = [...head, ...validItems, ...tail];
       serversListRef.current = nextList;
       return nextList;
     });
-    addLog(`Added verified server: ${srv.name}`, 'success');
+    addLog(
+      validItems.length === 1
+        ? `Added verified server: ${validItems[0].name}`
+        : `Imported ${validItems.length} verified V2Ray servers`,
+      'success'
+    );
+  };
+
+  const handleAddCustomServer = (srv: VPNServer) => {
+    handleAddCustomServers([srv]);
   };
 
   const handleRemoveCustomServer = (id: string) => {
@@ -2001,6 +2028,7 @@ function NabzMainApp() {
         onSelectServer={handleSelectServer}
         onTogglePinServer={handleTogglePinServer}
         onAddCustomServer={handleAddCustomServer}
+        onAddCustomServers={handleAddCustomServers}
         onRemoveCustomServer={handleRemoveCustomServer}
         isLocked={isServerSwitchLocked}
       />

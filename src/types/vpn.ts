@@ -257,4 +257,4 @@ export interface PrivacyAuditReport {
 }
 
 export type DeviceFrameType = 'none' | 'android' | 'ios';
-export type AppTheme = 'magenta' | 'dark' | 'green';
+export type AppTheme = 'magenta' | 'dark' | 'green' | 'blue';

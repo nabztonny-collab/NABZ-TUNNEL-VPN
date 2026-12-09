@@ -816,6 +816,11 @@ class MainActivity : Activity() {
                 Color.parseColor("#044a37"),
                 Color.parseColor("#022c22")
             )
+            "B" -> intArrayOf(
+                Color.parseColor("#2014ba"),
+                Color.parseColor("#190f99"),
+                Color.parseColor("#120b73")
+            )
             else -> intArrayOf(
                 Color.parseColor("#ab1d96"),
                 Color.parseColor("#9b1988"),
@@ -1098,7 +1103,7 @@ class MainActivity : Activity() {
     private fun getSavedThemeMode(): String {
         val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_THEME_MODE, "M")
         return when (raw) {
-            "D", "G", "M" -> raw
+            "D", "G", "B", "M" -> raw
             else -> "M"
         }
     }
@@ -1242,7 +1247,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun setTheme(mode: String) {
             val normalized = when (mode) {
-                "D", "G", "M" -> mode
+                "D", "G", "B", "M" -> mode
                 else -> "M"
             }
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1597,6 +1602,77 @@ class MainActivity : Activity() {
                     webView.post {
                         webView.evaluateJavascript(
                             "window.onDiagnosticFetchResult && window.onDiagnosticFetchResult(JSON.parse($safePayload));",
+                            null
+                        )
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun fetchV2RaySubscription(rawUrl: String) {
+            probeExecutor.execute {
+                val reply = JSONObject()
+                var conn: HttpsURLConnection? = null
+                try {
+                    val candidate = rawUrl.trim()
+                    if (candidate.isEmpty() || candidate.length > 2048 || !candidate.lowercase(Locale.US).startsWith("https://")) {
+                        throw IllegalArgumentException("Only public HTTPS subscription URLs are permitted")
+                    }
+                    val parsed = URL(candidate)
+                    if (!"https".equals(parsed.protocol, ignoreCase = true) || !parsed.userInfo.isNullOrEmpty()) {
+                        throw IllegalArgumentException("Subscription URL must use HTTPS without credentials")
+                    }
+                    if (parsed.port != -1 && parsed.port != 443) {
+                        throw IllegalArgumentException("Only standard HTTPS port 443 is permitted")
+                    }
+                    val host = parsed.host.lowercase(Locale.US)
+                    if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+                        throw IllegalArgumentException("Local and internal hostnames are blocked")
+                    }
+                    val addrs = InetAddress.getAllByName(host)
+                    if (addrs.isEmpty() || addrs.any { !isValidPublicAddress(it) }) {
+                        throw IllegalArgumentException("Private, loopback, and metadata IP addresses are blocked")
+                    }
+
+                    conn = (parsed.openConnection() as HttpsURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = 6000
+                        readTimeout = 8000
+                        setRequestProperty("User-Agent", "NabzTunnelVPN/10.0.22")
+                        setRequestProperty("Accept", "text/plain, application/json;q=0.8")
+                    }
+                    val statusCode = conn.responseCode
+                    if (statusCode < 200 || statusCode >= 300) {
+                        throw IllegalStateException("Subscription server returned HTTP $statusCode")
+                    }
+                    val maxBytes = 262144
+                    val buf = ByteArray(4096)
+                    var totalRead = 0
+                    val sb = StringBuilder()
+                    conn.inputStream?.use { s ->
+                        while (totalRead < maxBytes) {
+                            val n = s.read(buf, 0, minOf(buf.size, maxBytes - totalRead))
+                            if (n <= 0) break
+                            sb.append(String(buf, 0, n, Charsets.UTF_8))
+                            totalRead += n
+                        }
+                    }
+                    reply.put("ok", true)
+                    reply.put("text", sb.toString())
+                } catch (e: Exception) {
+                    reply.put("ok", false)
+                    reply.put("error", e.message ?: "Failed to fetch V2Ray subscription")
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+
+                val safePayload = JSONObject.quote(reply.toString())
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.post {
+                        webView.evaluateJavascript(
+                            "window.onV2RaySubscriptionResult && window.onV2RaySubscriptionResult(JSON.parse($safePayload));",
                             null
                         )
                     }

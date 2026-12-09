@@ -31,7 +31,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             type="button"
             onClick={() => onSelectTheme('magenta')}
             title="Magenta Theme (M)"
-            className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+            className={`min-w-[34px] h-8 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
               theme === 'magenta'
                 ? 'bg-[#ab1d96] text-white shadow-sm ring-1 ring-white/40'
                 : 'text-white/85 hover:text-white'
@@ -43,7 +43,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             type="button"
             onClick={() => onSelectTheme('dark')}
             title="Dark Theme (D)"
-            className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+            className={`min-w-[34px] h-8 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
               theme === 'dark'
                 ? 'bg-[#22112e] text-white shadow-sm ring-1 ring-white/40'
                 : 'text-white/85 hover:text-white'
@@ -55,13 +55,25 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             type="button"
             onClick={() => onSelectTheme('green')}
             title="Green Theme (G)"
-            className={`min-w-[36px] h-8 px-3 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+            className={`min-w-[34px] h-8 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
               theme === 'green'
                 ? 'bg-emerald-700 text-white shadow-sm ring-1 ring-white/40'
                 : 'text-white/85 hover:text-white'
             }`}
           >
             G
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTheme('blue')}
+            title="Blue Theme (B)"
+            className={`min-w-[34px] h-8 px-2.5 rounded-full text-xs font-extrabold flex items-center justify-center transition cursor-pointer ${
+              theme === 'blue'
+                ? 'bg-[#2014ba] text-white shadow-sm ring-1 ring-white/40'
+                : 'text-white/85 hover:text-white'
+            }`}
+          >
+            B
           </button>
         </div>
 
