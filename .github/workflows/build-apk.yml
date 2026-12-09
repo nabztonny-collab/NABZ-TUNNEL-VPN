@@ -1,0 +1,115 @@
+name: Build & Publish Signed NABZ APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-signed-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Kotlin & Android SDK 34
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/jdk-17 /opt/kotlinc /opt/android-sdk
+          sudo rm -rf /opt/jdk-17
+          sudo ln -s "$JAVA_HOME" /opt/jdk-17
+
+          curl -sSL "https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip" -o /tmp/kotlinc.zip
+          sudo unzip -q -o /tmp/kotlinc.zip -d /opt
+          rm -f /tmp/kotlinc.zip
+
+          ANDROID_HOME="/opt/android-sdk"
+          if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "$ANDROID_SDK_ROOT/platforms/android-34" ] && [ -d "$ANDROID_SDK_ROOT/build-tools/34.0.0" ]; then
+            sudo rm -rf /opt/android-sdk
+            sudo ln -s "$ANDROID_SDK_ROOT" /opt/android-sdk
+          else
+            sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+            if [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+              sudo rm -rf /opt/android-sdk
+              sudo ln -s "$ANDROID_SDK_ROOT" /opt/android-sdk
+            fi
+          fi
+
+      - name: Restore Persistent Signing Keystore
+        env:
+          NABZ_KEYSTORE_B64: ${{ secrets.NABZ_KEYSTORE_B64 }}
+        shell: bash
+        run: |
+          if [ -z "$NABZ_KEYSTORE_B64" ]; then
+            echo "ERROR: Missing NABZ_KEYSTORE_B64 repository secret. Aborting to prevent mismatched release signature."
+            exit 1
+          fi
+          mkdir -p .keystore
+          echo "$NABZ_KEYSTORE_B64" | base64 --decode > .keystore/nabz-release.jks
+
+      - name: Build Web Bundle & Signed Android APK
+        env:
+          NABZ_KEYSTORE_PASS: ${{ secrets.NABZ_KEYSTORE_PASS }}
+          NABZ_KEY_ALIAS: ${{ secrets.NABZ_KEY_ALIAS }}
+          NABZ_KEY_PASS: ${{ secrets.NABZ_KEY_PASS }}
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+          python3 scripts/build_apk.py
+
+      - name: Sync Authoritative Update Manifests
+        shell: bash
+        run: |
+          npx tsx -e '
+            import fs from "node:fs";
+            import { createNabzApp } from "./server.ts";
+            (async () => {
+              const app = await createNabzApp({ skipVite: true, enableBackgroundProbes: false });
+              const server = app.listen(0, "127.0.0.1", async () => {
+                try {
+                  const addr = server.address() as any;
+                  const resp = await fetch(`http://127.0.0.1:${addr.port}/updates/manifest.json`);
+                  const text = await resp.text();
+                  fs.writeFileSync("updates/manifest.json", text, "utf8");
+                  fs.writeFileSync("public/update-manifest.json", text, "utf8");
+                } finally {
+                  server.close();
+                }
+              });
+            })();
+          '
+
+      - name: Commit Signed APK & Manifests to Repository
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/nabz-tunnel-vpn.apk public/nabz-signing-cert.sha256 public/nabz-vpn-android-source.zip public/update-manifest.json updates/latest.apk updates/manifest.json
+          git diff --staged --quiet || git commit -m "chore: build signed NABZ TUNNEL VPN APK and sync manifests"
+          git push
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nabz-signed-release
+          path: |
+            public/nabz-tunnel-vpn.apk
+            public/nabz-signing-cert.sha256
+            public/nabz-vpn-android-source.zip
+            updates/latest.apk
+            updates/manifest.json

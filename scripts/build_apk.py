@@ -1,4 +1,5 @@
 import os
+import base64
 import zipfile
 import shutil
 import subprocess
@@ -30,31 +31,42 @@ def run_step(cmd, env=None):
 
 
 KEYSTORE_PATH = Path(".keystore/nabz-release.jks")
+KEYSTORE_ALIAS = (os.environ.get("NABZ_KEY_ALIAS") or "").strip() or "nabz_release"
+KEYSTORE_PASS = os.environ.get("NABZ_KEYSTORE_PASS") or "nabztunnel19067"
+KEY_PASS = os.environ.get("NABZ_KEY_PASS") or KEYSTORE_PASS
+
+
+def restore_or_create_keystore():
+    KEYSTORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    b64 = os.environ.get("NABZ_KEYSTORE_B64", "").strip()
+    if not KEYSTORE_PATH.exists() and b64:
+        KEYSTORE_PATH.write_bytes(base64.b64decode(b64))
+        print(f"[BUILD] Restored release keystore from NABZ_KEYSTORE_B64 -> {KEYSTORE_PATH}")
+    if not KEYSTORE_PATH.exists():
+        run_step([
+            KEYTOOL, "-genkeypair", "-v",
+            "-keystore", str(KEYSTORE_PATH),
+            "-storepass", KEYSTORE_PASS,
+            "-keypass", KEY_PASS,
+            "-alias", KEYSTORE_ALIAS,
+            "-keyalg", "RSA",
+            "-keysize", "2048",
+            "-validity", "10000",
+            "-dname", "CN=Nabz Technologies, OU=VPN Engineering, O=Nabz Technologies, L=Kampala, ST=Central, C=UG",
+        ])
 
 
 def ensure_release_keystore_sha256() -> str:
     merged_env = os.environ.copy()
     merged_env["JAVA_HOME"] = JAVA_HOME
     merged_env["PATH"] = f"{JAVA_HOME}/bin:{merged_env.get('PATH', '')}"
-    if not KEYSTORE_PATH.exists():
-        KEYSTORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        run_step([
-            KEYTOOL, "-genkeypair", "-v",
-            "-keystore", str(KEYSTORE_PATH),
-            "-storepass", "nabztunnel19067",
-            "-keypass", "nabztunnel19067",
-            "-alias", "nabz_release",
-            "-keyalg", "RSA",
-            "-keysize", "2048",
-            "-validity", "10000",
-            "-dname", "CN=Nabz Technologies, OU=VPN Engineering, O=Nabz Technologies, L=Kampala, ST=Central, C=UG",
-        ])
+    restore_or_create_keystore()
     out = subprocess.check_output(
         [
             KEYTOOL, "-list", "-v",
             "-keystore", str(KEYSTORE_PATH),
-            "-storepass", "nabztunnel19067",
-            "-alias", "nabz_release",
+            "-storepass", KEYSTORE_PASS,
+            "-alias", KEYSTORE_ALIAS,
         ],
         text=True,
         env=merged_env,
@@ -171,20 +183,8 @@ def compile_real_apk(source_zip_path: str):
     # 7. Align APK on 4-byte boundaries
     run_step([ZIPALIGN, "-f", "-p", "4", str(unsigned_apk), str(aligned_apk)])
 
-    # 8. Generate deterministic release keystore if absent
-    if not keystore_path.exists():
-        keystore_path.parent.mkdir(parents=True, exist_ok=True)
-        run_step([
-            KEYTOOL, "-genkeypair", "-v",
-            "-keystore", str(keystore_path),
-            "-storepass", "nabztunnel19067",
-            "-keypass", "nabztunnel19067",
-            "-alias", "nabz_release",
-            "-keyalg", "RSA",
-            "-keysize", "2048",
-            "-validity", "10000",
-            "-dname", "CN=Nabz Technologies, OU=VPN Engineering, O=Nabz Technologies, L=Kampala, ST=Central, C=UG",
-        ])
+    # 8. Restore or generate deterministic release keystore if absent
+    restore_or_create_keystore()
 
     # 9. Sign APK (v1 + v2 + v3) and verify
     os.makedirs("public", exist_ok=True)
@@ -198,9 +198,9 @@ def compile_real_apk(source_zip_path: str):
     run_step([
         APKSIGNER, "-JXmx256M", "sign",
         "--ks", str(keystore_path),
-        "--ks-key-alias", "nabz_release",
-        "--ks-pass", "pass:nabztunnel19067",
-        "--key-pass", "pass:nabztunnel19067",
+        "--ks-key-alias", KEYSTORE_ALIAS,
+        "--ks-pass", f"pass:{KEYSTORE_PASS}",
+        "--key-pass", f"pass:{KEY_PASS}",
         "--v1-signing-enabled", "true",
         "--v2-signing-enabled", "true",
         "--v3-signing-enabled", "true",
@@ -335,7 +335,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.5'
-      - name: Build Direct APK & Play Store Release Bundle
+      - name: Restore Release Keystore
+        if: ${{ secrets.NABZ_KEYSTORE_B64 != '' }}
+        shell: bash
+        run: |
+          mkdir -p .keystore
+          echo "${{ secrets.NABZ_KEYSTORE_B64 }}" | base64 --decode > .keystore/nabz-release.jks
+      - name: Build Signed Direct APK & Play Store Release Bundle
+        env:
+          NABZ_KEYSTORE_FILE: ../.keystore/nabz-release.jks
+          NABZ_KEYSTORE_PASS: ${{ secrets.NABZ_KEYSTORE_PASS }}
+          NABZ_KEY_ALIAS: ${{ secrets.NABZ_KEY_ALIAS }}
+          NABZ_KEY_PASS: ${{ secrets.NABZ_KEY_PASS }}
         run: gradle assembleDirectApkRelease assemblePlayStoreRelease bundlePlayStoreRelease
       - name: Upload Compiled Artifacts
         uses: actions/upload-artifact@v4
@@ -364,6 +375,21 @@ android {
         versionName = "10.0.22"
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("NABZ_KEYSTORE_FILE") ?: "../.keystore/nabz-release.jks"
+            val ksFile = file(ksPath)
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = (System.getenv("NABZ_KEYSTORE_PASS") ?: "").ifEmpty { "nabztunnel19067" }
+                keyAlias = (System.getenv("NABZ_KEY_ALIAS") ?: "").ifEmpty { "nabz_release" }
+                keyPassword = (System.getenv("NABZ_KEY_PASS") ?: "").ifEmpty {
+                    (System.getenv("NABZ_KEYSTORE_PASS") ?: "").ifEmpty { "nabztunnel19067" }
+                }
+            }
+        }
+    }
+
     flavorDimensions += "distribution"
     productFlavors {
         create("directApk") {
@@ -385,6 +411,7 @@ android {
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
