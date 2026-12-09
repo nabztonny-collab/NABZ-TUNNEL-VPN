@@ -157,6 +157,17 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           type: 'success',
           text: 'Update installed.',
         });
+      } else if (payload?.pendingUserAction) {
+        setAwaitingInstallConfirm(true);
+        setFeedback({
+          type: 'warn',
+          text: 'Confirm the Android "Install" prompt to complete the update.',
+        });
+      } else if (payload?.error) {
+        setFeedback({
+          type: 'error',
+          text: String(payload.error),
+        });
       } else if (payload?.cancelled) {
         setFeedback({
           type: 'warn',
@@ -459,10 +470,17 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           setApkProgressPct(100);
           setAwaitingInstallConfirm(true);
           refreshInstalledInfo();
-          setFeedback({
-            type: 'warn',
-            text: 'Confirm the Android "Install" prompt to complete the update.',
-          });
+          if (installRes.backgroundCommitted) {
+            setFeedback({
+              type: 'success',
+              text: 'Update verified and installing automatically in the background.',
+            });
+          } else {
+            setFeedback({
+              type: 'warn',
+              text: 'Confirm the Android "Install" prompt to complete the update.',
+            });
+          }
           return;
         }
 
@@ -497,11 +515,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     }
   };
 
-  const installedLabel = hasApkUpdate
-    ? `v${installedInfo.versionName}`
-    : hasConfigUpdate
-    ? `v${currentVersion}`
-    : `v${installedInfo.versionName}`;
+  const activeDisplayVersion =
+    compareVersions(currentVersion, installedInfo.versionName) >= 0
+      ? currentVersion
+      : installedInfo.versionName;
+  const installedLabel = `v${activeDisplayVersion}`;
 
   const updateStatusLabel = checking
     ? 'Checking...'

@@ -446,10 +446,11 @@ function NabzMainApp() {
     };
 
     Promise.all([
+      restoreDonePromiseRef.current.catch(() => {}),
       safeFetchJson(`${base}/api/nodes`),
       safeFetchJson(`${base}/api/gateways`),
     ])
-      .then(([nodesData, gwData]) => {
+      .then(([, nodesData, gwData]) => {
         if (Array.isArray(nodesData?.nodes) && nodesData.nodes.length > 0) {
           setServersList((prev) => {
             if (appliedBundleSha256Ref.current) {
@@ -679,11 +680,85 @@ function NabzMainApp() {
     [computePendingUpdateFlags]
   );
 
-  // Silent background update check + notification trigger
+  // Silent background update check + auto-apply verified config & background APK install
   useEffect(() => {
     let active = true;
     (window as any).onOpenUpdateRequested = () => {
       setIsUpdateModalOpen(true);
+    };
+
+    const handleBackgroundManifest = async (manifest: UpdateManifest, installedCode: number, canInstallPkg: boolean) => {
+      const bridge = (window as any).AndroidVpn;
+      const effectiveOrigin = getEffectiveUpdateOrigin();
+      const flags = computePendingUpdateFlags(manifest, installedCode);
+
+      if (flags.hasCfg) {
+        try {
+          if (isNativeWebView() && typeof bridge?.downloadAndApplyConfig === 'function') {
+            const cfgRes = await new Promise<any>((resolve) => {
+              const prev = (window as any).onConfigUpdateResult;
+              const t = setTimeout(() => {
+                if ((window as any).onConfigUpdateResult === wrappedCfg) {
+                  (window as any).onConfigUpdateResult = prev;
+                }
+                resolve(null);
+              }, 15000);
+              const wrappedCfg = (payload: any) => {
+                clearTimeout(t);
+                (window as any).onConfigUpdateResult = prev;
+                resolve(payload);
+              };
+              (window as any).onConfigUpdateResult = wrappedCfg;
+              bridge.downloadAndApplyConfig(effectiveOrigin);
+            });
+            if (active && cfgRes?.ok && cfgRes.configBundle) {
+              const verified = await validateConfigBundleBrowser(cfgRes.configBundle);
+              if (active && verified.ok) {
+                applyVerifiedConfigBundle(verified.bundle);
+              }
+            }
+          } else if (manifest.configBundle) {
+            const verified = await validateConfigBundleBrowser(manifest.configBundle);
+            if (active && verified.ok) {
+              applyVerifiedConfigBundle(verified.bundle);
+            }
+          }
+        } catch {}
+      }
+
+      if (!active) return;
+      evaluateUpdateManifest(manifest, installedCode);
+      const remaining = computePendingUpdateFlags(manifest, installedCode);
+      if (remaining.hasAny) {
+        addLog('Background check: Update available.', 'info');
+      }
+
+      // Silently download, verify, and trigger PackageInstaller background install when APK is newer
+      if (
+        remaining.hasApk &&
+        isNativeWebView() &&
+        canInstallPkg &&
+        typeof bridge?.downloadAndInstallApk === 'function'
+      ) {
+        const bgAttemptKey = 'nabz_bg_apk_attempted_code_v1';
+        let alreadyAttempted = '';
+        try {
+          alreadyAttempted = localStorage.getItem(bgAttemptKey) || '';
+        } catch {}
+        if (alreadyAttempted !== String(manifest.latestVersionCode)) {
+          try {
+            localStorage.setItem(bgAttemptKey, String(manifest.latestVersionCode));
+          } catch {}
+          try {
+            const fullApkUrl = joinUpdateUrl(effectiveOrigin, manifest.apkUrl || '/updates/latest.apk');
+            bridge.downloadAndInstallApk(
+              fullApkUrl,
+              manifest.apkSha256 || '',
+              manifest.signingCertSha256 || ''
+            );
+          } catch {}
+        }
+      }
     };
 
     const runBackgroundCheck = async () => {
@@ -692,10 +767,12 @@ function NabzMainApp() {
       try {
         const bridge = (window as any).AndroidVpn;
         let installedCode = BUNDLED_VERSION_CODE;
+        let canInstallPkg = false;
         if (typeof bridge?.getInstalledAppVersion === 'function') {
           try {
             const info = JSON.parse(bridge.getInstalledAppVersion());
             installedCode = Number(info.versionCode || BUNDLED_VERSION_CODE);
+            canInstallPkg = Boolean(info.canInstallPackages);
           } catch {}
         }
 
@@ -719,11 +796,7 @@ function NabzMainApp() {
           if (active && res?.ok && res.manifest) {
             const code = Number(res.installedVersionCode || installedCode);
             const m = res.manifest as UpdateManifest;
-            evaluateUpdateManifest(m, code);
-            const flags = computePendingUpdateFlags(m, code);
-            if (flags.hasAny) {
-              addLog('Background check: Update available.', 'info');
-            }
+            await handleBackgroundManifest(m, code, canInstallPkg);
           }
           return;
         }
@@ -756,11 +829,7 @@ function NabzMainApp() {
             if (!r.ok || !rawText.trim().startsWith('{')) continue;
             if (!active) return;
             const manifest = JSON.parse(rawText) as UpdateManifest;
-            evaluateUpdateManifest(manifest, installedCode);
-            const flags = computePendingUpdateFlags(manifest, installedCode);
-            if (flags.hasAny) {
-              addLog('Background check: Update available.', 'info');
-            }
+            await handleBackgroundManifest(manifest, installedCode, canInstallPkg);
             break;
           } catch {}
         }
@@ -774,7 +843,7 @@ function NabzMainApp() {
       clearTimeout(initialTimer);
       clearInterval(periodicTimer);
     };
-  }, [addLog, computePendingUpdateFlags, evaluateUpdateManifest]);
+  }, [addLog, applyVerifiedConfigBundle, computePendingUpdateFlags, evaluateUpdateManifest]);
 
   // Measure live RTT when server changes (when auto-select is active, benchmark fastest server live)
   useEffect(() => {
@@ -1315,14 +1384,17 @@ function NabzMainApp() {
       return;
     }
 
+    const isNonDnsTunnel = effectiveTunnelMode !== 'dns-shield';
+    const applyCustomDnsProfile = !isNonDnsTunnel && selectedPayload.id === 'custom-dns-profile';
+
     const useAdBlockOverride =
-      effectiveTunnelMode === 'dns-shield' &&
+      !isNonDnsTunnel &&
       selectedPayload.id === 'ad-tracker-shield' &&
       !targetServer.adBlockEnabled &&
       Boolean(selectedPayload.dnsIp);
 
     const effectiveIp =
-      selectedPayload.id === 'custom-dns-profile' && selectedPayload.dnsIp
+      applyCustomDnsProfile && selectedPayload.dnsIp
         ? selectedPayload.dnsIp
         : useAdBlockOverride
         ? selectedPayload.dnsIp!
@@ -1334,13 +1406,13 @@ function NabzMainApp() {
         ? selectedPayload.dnsIp!
         : targetServer.dns || '1.1.1.2';
     const effectiveHost =
-      selectedPayload.id === 'custom-dns-profile' && selectedPayload.sniBugHost
+      applyCustomDnsProfile && selectedPayload.sniBugHost
         ? selectedPayload.sniBugHost
         : useAdBlockOverride && selectedPayload.sniBugHost
         ? selectedPayload.sniBugHost
         : targetServer.host;
     const effectiveDohPath =
-      selectedPayload.id === 'custom-dns-profile'
+      applyCustomDnsProfile
         ? selectedPayload.dohPath || '/dns-query'
         : useAdBlockOverride
         ? selectedPayload.dohPath || '/dns-query'
@@ -1619,7 +1691,9 @@ function NabzMainApp() {
     } catch {}
     setServersList((prev) => {
       const filtered = prev.filter((x) => x.id !== srv.id);
-      return [filtered[0], srv, ...filtered.slice(1)].filter(Boolean);
+      const nextList = [filtered[0], srv, ...filtered.slice(1)].filter(Boolean);
+      serversListRef.current = nextList;
+      return nextList;
     });
     addLog(`Added verified server: ${srv.name}`, 'success');
   };
@@ -1630,7 +1704,11 @@ function NabzMainApp() {
       const next = existing.filter((x) => x.id !== id);
       localStorage.setItem(CUSTOM_SERVERS_STORAGE_KEY, JSON.stringify(next));
     } catch {}
-    setServersList((prev) => prev.filter((x) => x.id !== id));
+    setServersList((prev) => {
+      const nextList = prev.filter((x) => x.id !== id);
+      serversListRef.current = nextList;
+      return nextList;
+    });
     if (selectedServer.id === id) {
       setSelectedServer(SERVERS_DATA[0]);
       try {

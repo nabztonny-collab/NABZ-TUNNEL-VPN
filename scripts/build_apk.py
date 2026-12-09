@@ -29,7 +29,7 @@ def run_step(cmd, env=None):
     subprocess.run([str(c) for c in cmd], check=True, env=merged_env)
 
 
-KEYSTORE_PATH = Path("/tmp/nabz-release.jks")
+KEYSTORE_PATH = Path(".keystore/nabz-release.jks")
 
 
 def ensure_release_keystore_sha256() -> str:
@@ -37,6 +37,7 @@ def ensure_release_keystore_sha256() -> str:
     merged_env["JAVA_HOME"] = JAVA_HOME
     merged_env["PATH"] = f"{JAVA_HOME}/bin:{merged_env.get('PATH', '')}"
     if not KEYSTORE_PATH.exists():
+        KEYSTORE_PATH.parent.mkdir(parents=True, exist_ok=True)
         run_step([
             KEYTOOL, "-genkeypair", "-v",
             "-keystore", str(KEYSTORE_PATH),
@@ -132,6 +133,7 @@ def compile_real_apk(source_zip_path: str):
         str(src_dir / "app/src/main/java/com/nabz/tunnel/NabzVpnService.kt"),
         str(src_dir / "app/src/main/java/com/nabz/tunnel/NabzHotshareService.kt"),
         str(src_dir / "app/src/main/java/com/nabz/tunnel/NabzUpdateFileProvider.kt"),
+        str(src_dir / "app/src/main/java/com/nabz/tunnel/NabzInstallResultReceiver.kt"),
     ]
     run_step([
         KOTLINC,
@@ -171,6 +173,7 @@ def compile_real_apk(source_zip_path: str):
 
     # 8. Generate deterministic release keystore if absent
     if not keystore_path.exists():
+        keystore_path.parent.mkdir(parents=True, exist_ok=True)
         run_step([
             KEYTOOL, "-genkeypair", "-v",
             "-keystore", str(keystore_path),
@@ -536,6 +539,7 @@ dependencies {
     <uses-permission android:name="android.permission.BIND_VPN_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:allowBackup="false"
@@ -582,16 +586,22 @@ dependencies {
             android:authorities="com.nabz.tunnel.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <receiver
+            android:name=".NabzInstallResultReceiver"
+            android:exported="false" />
     </application>
 </manifest>
 ''')
 
-        # Play Store flavor manifest overlay: strips REQUEST_INSTALL_PACKAGES per Google Play policy
+        # Play Store flavor manifest overlay: strips self-update install permissions per Google Play policy
         z.writestr('app/src/playStore/AndroidManifest.xml', '''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission
         android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"
         tools:node="remove" />
 </manifest>
 ''')
@@ -609,6 +619,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Outline
@@ -648,6 +659,7 @@ import android.util.Base64
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -656,6 +668,8 @@ import java.net.Socket
 import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -887,28 +901,32 @@ class MainActivity : Activity() {
                 return false
             }
             if (EXPECTED_SIGNING_CERT_SHA256.length == 64) {
-                val ownSha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = packageManager.getPackageInfo(
-                        packageName,
-                        PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-                    )
-                    val sigs = pkgInfo.signingInfo?.apkContentsSigners
-                        ?: pkgInfo.signingInfo?.signingCertificateHistory
-                        ?: @Suppress("DEPRECATION") pkgInfo.signatures
-                    if (sigs != null && sigs.isNotEmpty()) {
-                        val md = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
-                        md.joinToString("") { "%02x".format(Locale.US, it) }
-                    } else ""
-                } else {
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
-                    @Suppress("DEPRECATION")
-                    val sigs = pkgInfo.signatures
-                    if (sigs != null && sigs.isNotEmpty()) {
-                        val md = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
-                        md.joinToString("") { "%02x".format(Locale.US, it) }
-                    } else ""
+                var ownSha = ""
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    try {
+                        val pkgInfo = packageManager.getPackageInfo(
+                            packageName,
+                            PackageManager.GET_SIGNING_CERTIFICATES
+                        )
+                        val sigs = pkgInfo.signingInfo?.apkContentsSigners
+                            ?: pkgInfo.signingInfo?.signingCertificateHistory
+                        if (sigs != null && sigs.isNotEmpty()) {
+                            val md = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
+                            ownSha = md.joinToString("") { "%02x".format(Locale.US, it) }
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (ownSha.isEmpty()) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                        @Suppress("DEPRECATION")
+                        val sigs = pkgInfo.signatures
+                        if (sigs != null && sigs.isNotEmpty()) {
+                            val md = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
+                            ownSha = md.joinToString("") { "%02x".format(Locale.US, it) }
+                        }
+                    } catch (_: Exception) {}
                 }
                 if (ownSha.isEmpty() || !ownSha.equals(EXPECTED_SIGNING_CERT_SHA256, ignoreCase = true)) {
                     return false
@@ -1652,72 +1670,89 @@ class MainActivity : Activity() {
         }
 
         private fun getOwnSigningCertSha256(): String {
-            return try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
                     val pkgInfo = packageManager.getPackageInfo(
                         packageName,
-                        PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                        PackageManager.GET_SIGNING_CERTIFICATES
                     )
                     val pSigs = pkgInfo.signingInfo?.apkContentsSigners
                         ?: pkgInfo.signingInfo?.signingCertificateHistory
                     if (pSigs != null && pSigs.isNotEmpty()) {
                         return sha256Hex(pSigs[0].toByteArray())
                     }
-                    @Suppress("DEPRECATION")
-                    val legacySigs = pkgInfo.signatures
-                    if (legacySigs != null && legacySigs.isNotEmpty()) sha256Hex(legacySigs[0].toByteArray()) else ""
-                } else {
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
-                    @Suppress("DEPRECATION")
-                    val sigs = pkgInfo.signatures
-                    if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else ""
-                }
+                } catch (_: Exception) {}
+            }
+            return try {
+                @Suppress("DEPRECATION")
+                val pkgInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                val sigs = pkgInfo.signatures
+                if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else ""
             } catch (_: Exception) {
                 ""
             }
         }
 
         private fun getArchiveSigningCertSha256(apkPath: String): String {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    @Suppress("DEPRECATION")
-                    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-                    val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, flags)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
                     val pSigs = pkgInfo?.signingInfo?.apkContentsSigners
                         ?: pkgInfo?.signingInfo?.signingCertificateHistory
                     if (pSigs != null && pSigs.isNotEmpty()) {
                         return sha256Hex(pSigs[0].toByteArray())
                     }
-                    @Suppress("DEPRECATION")
-                    val legacySigs = pkgInfo?.signatures
-                    if (legacySigs != null && legacySigs.isNotEmpty()) {
-                        return sha256Hex(legacySigs[0].toByteArray())
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
-                    @Suppress("DEPRECATION")
-                    val sigs = pkgInfo?.signatures
-                    if (sigs != null && sigs.isNotEmpty()) {
-                        return sha256Hex(sigs[0].toByteArray())
-                    }
-                }
-            } catch (_: Exception) {
+                } catch (_: Exception) {}
             }
-            return try {
+            try {
+                @Suppress("DEPRECATION")
+                val pkgInfo = packageManager.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                val sigs = pkgInfo?.signatures
+                if (sigs != null && sigs.isNotEmpty()) {
+                    return sha256Hex(sigs[0].toByteArray())
+                }
+            } catch (_: Exception) {}
+            try {
                 java.util.jar.JarFile(apkPath, true).use { jf ->
-                    val entry = jf.getJarEntry("AndroidManifest.xml") ?: jf.getJarEntry("classes.dex")
-                    if (entry != null) {
+                    for (entryName in listOf("AndroidManifest.xml", "classes.dex")) {
+                        val entry = jf.getJarEntry(entryName) ?: continue
                         jf.getInputStream(entry).use { input ->
                             val buf = ByteArray(4096)
                             while (input.read(buf) > 0) {
                             }
                         }
+                        val signerCert = entry.codeSigners?.firstOrNull()?.signerCertPath?.certificates?.firstOrNull()
+                        if (signerCert != null) {
+                            return sha256Hex(signerCert.encoded)
+                        }
                         val certs = entry.certificates
                         if (certs != null && certs.isNotEmpty()) {
                             return sha256Hex(certs[0].encoded)
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            return try {
+                java.util.zip.ZipFile(apkPath).use { zf ->
+                    val cf = CertificateFactory.getInstance("X.509")
+                    val entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        val ze = entries.nextElement()
+                        val upper = ze.name.uppercase(Locale.US)
+                        if (upper.startsWith("META-INF/") && (upper.endsWith(".RSA") || upper.endsWith(".DSA") || upper.endsWith(".EC"))) {
+                            val raw = zf.getInputStream(ze).use { it.readBytes() }
+                            try {
+                                val path = cf.generateCertPath(ByteArrayInputStream(raw), "PKCS7")
+                                val first = path.certificates.firstOrNull()
+                                if (first != null) return sha256Hex(first.encoded)
+                            } catch (_: Exception) {}
+                            try {
+                                val certs = cf.generateCertificates(ByteArrayInputStream(raw))
+                                val first = certs.firstOrNull()
+                                if (first != null) return sha256Hex(first.encoded)
+                            } catch (_: Exception) {}
                         }
                     }
                 }
@@ -2413,13 +2448,19 @@ class MainActivity : Activity() {
                             throw SecurityException("APK SHA-256 verification failed (expected $normExpectedSha, got $actualSha256)")
                         }
 
-                        val pkgArchive = packageManager.getPackageArchiveInfo(tempApk.absolutePath, 0)
-                        if (pkgArchive == null) {
+                        if (finalApk.exists()) finalApk.delete()
+                        if (!tempApk.renameTo(finalApk)) {
+                            tempApk.copyTo(finalApk, overwrite = true)
                             tempApk.delete()
+                        }
+
+                        val pkgArchive = packageManager.getPackageArchiveInfo(finalApk.absolutePath, 0)
+                        if (pkgArchive == null) {
+                            finalApk.delete()
                             throw IllegalArgumentException("Downloaded file is not a valid Android APK archive")
                         }
                         if (!packageName.equals(pkgArchive.packageName)) {
-                            tempApk.delete()
+                            finalApk.delete()
                             throw SecurityException("Package ID mismatch (${pkgArchive.packageName})")
                         }
 
@@ -2428,26 +2469,20 @@ class MainActivity : Activity() {
                             pkgArchive.versionCode.toLong()
                         }
 
-                        val archiveCert = getArchiveSigningCertSha256(tempApk.absolutePath)
+                        val archiveCert = getArchiveSigningCertSha256(finalApk.absolutePath)
                         val ownCert = getOwnSigningCertSha256()
                         val normExpectedCert = expectedCertSha256.trim().lowercase(Locale.US)
                         if (archiveCert.isEmpty()) {
-                            tempApk.delete()
+                            finalApk.delete()
                             throw SecurityException("Downloaded APK is missing a valid signing certificate")
                         }
                         if (ownCert.isNotEmpty() && archiveCert != ownCert) {
-                            tempApk.delete()
+                            finalApk.delete()
                             throw SecurityException("Downloaded APK signing certificate does not match installed NABZ signature")
                         }
                         if (normExpectedCert.length == 64 && archiveCert != normExpectedCert) {
-                            tempApk.delete()
+                            finalApk.delete()
                             throw SecurityException("Downloaded APK certificate mismatch against manifest")
-                        }
-
-                        if (finalApk.exists()) finalApk.delete()
-                        if (!tempApk.renameTo(finalApk)) {
-                            tempApk.copyTo(finalApk, overwrite = true)
-                            tempApk.delete()
                         }
 
                         val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2473,33 +2508,89 @@ class MainActivity : Activity() {
                                 .putLong("pending_apk_target_code", archiveCode)
                                 .putString("pending_apk_target_name", pkgArchive.versionName ?: "")
                                 .apply()
-                            val contentUri = Uri.parse("content://com.nabz.tunnel.fileprovider/nabz-update.apk")
-                            mainHandler.post {
-                                try {
-                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(contentUri, "application/vnd.android.package-archive")
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            var committedBackground = false
+                            try {
+                                val pkgInstaller = packageManager.packageInstaller
+                                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                                    setAppPackageName(packageName)
+                                    setSize(finalApk.length())
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                                     }
-                                    startActivity(installIntent)
-                                } catch (_: Exception) {
-                                    try {
-                                        @Suppress("DEPRECATION")
-                                        val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                                            data = contentUri
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        startActivity(fallbackIntent)
-                                    } catch (e2: Exception) {
-                                        Log.e(TAG, "APK installer launch failed: ${e2.message}")
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
                                     }
                                 }
+                                val sessionId = pkgInstaller.createSession(params)
+                                val session = pkgInstaller.openSession(sessionId)
+                                try {
+                                    session.openWrite("nabz_base.apk", 0, finalApk.length()).use { out ->
+                                        FileInputStream(finalApk).use { input ->
+                                            val buf = ByteArray(65536)
+                                            while (true) {
+                                                val n = input.read(buf)
+                                                if (n <= 0) break
+                                                out.write(buf, 0, n)
+                                            }
+                                        }
+                                        session.fsync(out)
+                                    }
+                                    val callbackIntent = Intent(this@MainActivity, NabzInstallResultReceiver::class.java).apply {
+                                        action = NabzInstallResultReceiver.ACTION_SESSION_COMMIT
+                                    }
+                                    val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                                    val pendingIntent = PendingIntent.getBroadcast(this@MainActivity, sessionId, callbackIntent, piFlags)
+                                    session.commit(pendingIntent.intentSender)
+                                    committedBackground = true
+                                } catch (se: Exception) {
+                                    try { session.abandon() } catch (_: Exception) {}
+                                    throw se
+                                } finally {
+                                    try { session.close() } catch (_: Exception) {}
+                                }
+                            } catch (piErr: Exception) {
+                                Log.w(TAG, "PackageInstaller commit fallback to ACTION_VIEW: ${piErr.message}")
                             }
-                            reply.put("ok", true)
-                            reply.put("requiresInstallPermission", false)
-                            reply.put("sha256", actualSha256)
-                            reply.put("certSha256", archiveCert)
-                            reply.put("bytes", downloadedBytes)
-                            reply.put("status", "INSTALLER_LAUNCHED")
+
+                            if (committedBackground) {
+                                reply.put("ok", true)
+                                reply.put("requiresInstallPermission", false)
+                                reply.put("backgroundCommitted", true)
+                                reply.put("sha256", actualSha256)
+                                reply.put("certSha256", archiveCert)
+                                reply.put("bytes", downloadedBytes)
+                                reply.put("status", "INSTALLING_IN_BACKGROUND")
+                            } else {
+                                val contentUri = Uri.parse("content://com.nabz.tunnel.fileprovider/nabz-update.apk")
+                                mainHandler.post {
+                                    try {
+                                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(contentUri, "application/vnd.android.package-archive")
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        startActivity(installIntent)
+                                    } catch (_: Exception) {
+                                        try {
+                                            @Suppress("DEPRECATION")
+                                            val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                                                data = contentUri
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            startActivity(fallbackIntent)
+                                        } catch (e2: Exception) {
+                                            Log.e(TAG, "APK installer launch failed: ${e2.message}")
+                                        }
+                                    }
+                                }
+                                reply.put("ok", true)
+                                reply.put("requiresInstallPermission", false)
+                                reply.put("backgroundCommitted", false)
+                                reply.put("sha256", actualSha256)
+                                reply.put("certSha256", archiveCert)
+                                reply.put("bytes", downloadedBytes)
+                                reply.put("status", "INSTALLER_LAUNCHED")
+                            }
                         }
                     } catch (e: Exception) {
                         reply.put("ok", false)
@@ -3272,6 +3363,7 @@ class MainActivity : Activity() {
         val filter = IntentFilter().apply {
             addAction(NabzVpnService.ACTION_STATE_CHANGED)
             addAction(NabzVpnService.ACTION_TELEMETRY)
+            addAction(NabzInstallResultReceiver.ACTION_APK_INSTALL_RESULT)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(vpnBroadcastReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -3300,6 +3392,41 @@ class MainActivity : Activity() {
                     val pingMs = intent.getIntExtra("pingMs", 0)
                     webView.post {
                         webView.evaluateJavascript("window.onVpnTelemetry && window.onVpnTelemetry($rxBps, $txBps, $pingMs);", null)
+                    }
+                }
+                NabzInstallResultReceiver.ACTION_APK_INSTALL_RESULT -> {
+                    val status = intent.getStringExtra("status") ?: ""
+                    val verified = intent.getBooleanExtra("verified", false)
+                    val cancelled = intent.getBooleanExtra("cancelled", false)
+                    val error = intent.getStringExtra("error") ?: ""
+                    var installedName = "10.0.22"
+                    var installedCode = 190084L
+                    try {
+                        val info = packageManager.getPackageInfo(packageName, 0)
+                        installedName = info.versionName ?: installedName
+                        installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
+                            @Suppress("DEPRECATION")
+                            info.versionCode.toLong()
+                        }
+                    } catch (_: Exception) {}
+                    if (verified) {
+                        pendingOpenUpdateScreen = false
+                        cancelUpdateNotification()
+                    }
+                    val payload = JSONObject().apply {
+                        put("verified", verified)
+                        put("cancelled", cancelled)
+                        put("pendingUserAction", status == "PENDING_USER_ACTION")
+                        put("installedVersion", installedName)
+                        put("installedVersionCode", installedCode)
+                        if (error.isNotEmpty()) put("error", error)
+                    }
+                    val safePayload = JSONObject.quote(payload.toString())
+                    webView.post {
+                        webView.evaluateJavascript(
+                            "window.onApkInstallVerificationResult && window.onApkInstallVerificationResult(JSON.parse($safePayload));",
+                            null
+                        )
                     }
                 }
             }
@@ -3609,7 +3736,7 @@ class NabzVpnService : VpnService() {
             return all.firstOrNull { it is Inet4Address } ?: all[0]
         }
 
-        fun configureStrongTlsSocket(ssl: SSLSocket) {
+        fun configureStrongTlsSocket(ssl: SSLSocket, forceHttp11: Boolean = false) {
             val preferredProtos = listOf("TLSv1.3", "TLSv1.2").filter { ssl.supportedProtocols.contains(it) }
             if (preferredProtos.isNotEmpty()) {
                 ssl.enabledProtocols = preferredProtos.toTypedArray()
@@ -3622,6 +3749,9 @@ class NabzVpnService : VpnService() {
             }
             val params = ssl.sslParameters
             params.endpointIdentificationAlgorithm = "HTTPS"
+            if (forceHttp11 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                params.applicationProtocols = arrayOf("http/1.1")
+            }
             ssl.sslParameters = params
         }
 
@@ -3960,27 +4090,55 @@ class NabzVpnService : VpnService() {
 
     class VlessResponseStripConn(private val inner: UpstreamTcpConn) : UpstreamTcpConn {
         private var headerStripped = false
+        private var leftover: ByteArray? = null
+        private var leftoverOffset = 0
 
         override fun read(buf: ByteArray): Int {
-            if (headerStripped) return inner.read(buf)
-            val tmp = ByteArray(maxOf(buf.size, 512))
-            val n = inner.read(tmp)
-            if (n <= 0) return n
-            headerStripped = true
-            if (n >= 2) {
-                val addonsLen = tmp[1].toInt() and 0xFF
-                val skip = minOf(n, 2 + addonsLen)
-                val avail = n - skip
+            val remBuf = leftover
+            if (remBuf != null) {
+                val avail = remBuf.size - leftoverOffset
                 if (avail > 0) {
                     val copyLen = minOf(buf.size, avail)
-                    System.arraycopy(tmp, skip, buf, 0, copyLen)
+                    System.arraycopy(remBuf, leftoverOffset, buf, 0, copyLen)
+                    leftoverOffset += copyLen
+                    if (leftoverOffset >= remBuf.size) {
+                        leftover = null
+                        leftoverOffset = 0
+                    }
                     return copyLen
                 }
-                return inner.read(buf)
+                leftover = null
+                leftoverOffset = 0
             }
-            val copyLen = minOf(buf.size, n)
-            System.arraycopy(tmp, 0, buf, 0, copyLen)
-            return copyLen
+            if (headerStripped) return inner.read(buf)
+            val acc = ByteArrayOutputStream(512)
+            val tmp = ByteArray(maxOf(buf.size, 512))
+            while (acc.size() < 2) {
+                val n = inner.read(tmp)
+                if (n <= 0) return if (acc.size() > 0) -1 else n
+                acc.write(tmp, 0, n)
+            }
+            var arr = acc.toByteArray()
+            val addonsLen = arr[1].toInt() and 0xFF
+            val headerLen = 2 + addonsLen
+            while (arr.size < headerLen) {
+                val n = inner.read(tmp)
+                if (n <= 0) return -1
+                acc.write(tmp, 0, n)
+                arr = acc.toByteArray()
+            }
+            headerStripped = true
+            val avail = arr.size - headerLen
+            if (avail > 0) {
+                val copyLen = minOf(buf.size, avail)
+                System.arraycopy(arr, headerLen, buf, 0, copyLen)
+                if (avail > copyLen) {
+                    leftover = arr
+                    leftoverOffset = headerLen + copyLen
+                }
+                return copyLen
+            }
+            return inner.read(buf)
         }
 
         override fun write(data: ByteArray, off: Int, len: Int) = inner.write(data, off, len)
@@ -4215,28 +4373,32 @@ class NabzVpnService : VpnService() {
                 return false
             }
             if (EXPECTED_SIGNING_CERT_SHA256.length == 64) {
-                val ownSha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = packageManager.getPackageInfo(
-                        packageName,
-                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES or android.content.pm.PackageManager.GET_SIGNATURES
-                    )
-                    val sigs = pkgInfo.signingInfo?.apkContentsSigners
-                        ?: pkgInfo.signingInfo?.signingCertificateHistory
-                        ?: @Suppress("DEPRECATION") pkgInfo.signatures
-                    if (sigs != null && sigs.isNotEmpty()) {
-                        MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
-                            .joinToString("") { "%02x".format(Locale.US, it) }
-                    } else ""
-                } else {
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
-                    @Suppress("DEPRECATION")
-                    val sigs = pkgInfo.signatures
-                    if (sigs != null && sigs.isNotEmpty()) {
-                        MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
-                            .joinToString("") { "%02x".format(Locale.US, it) }
-                    } else ""
+                var ownSha = ""
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    try {
+                        val pkgInfo = packageManager.getPackageInfo(
+                            packageName,
+                            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                        )
+                        val sigs = pkgInfo.signingInfo?.apkContentsSigners
+                            ?: pkgInfo.signingInfo?.signingCertificateHistory
+                        if (sigs != null && sigs.isNotEmpty()) {
+                            ownSha = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
+                                .joinToString("") { "%02x".format(Locale.US, it) }
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (ownSha.isEmpty()) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val pkgInfo = packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+                        @Suppress("DEPRECATION")
+                        val sigs = pkgInfo.signatures
+                        if (sigs != null && sigs.isNotEmpty()) {
+                            ownSha = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
+                                .joinToString("") { "%02x".format(Locale.US, it) }
+                        }
+                    } catch (_: Exception) {}
                 }
                 if (ownSha.isEmpty() || !ownSha.equals(EXPECTED_SIGNING_CERT_SHA256, ignoreCase = true)) {
                     return false
@@ -5869,7 +6031,7 @@ class NabzVpnService : VpnService() {
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val sniHost = payloadHost.ifBlank { serverIp }
         val ssl = factory.createSocket(raw, sniHost, serverPort, true) as SSLSocket
-        configureStrongTlsSocket(ssl)
+        configureStrongTlsSocket(ssl, forceHttp11 = (mode == "vless-ws-tls" || mode == "hysteria2"))
         ssl.startHandshake()
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(sniHost, ssl.session)) {
             try { ssl.close() } catch (_: Exception) {}
@@ -5930,6 +6092,9 @@ class NabzVpnService : VpnService() {
             val wsKey = Base64.encodeToString(wsKeyBytes, Base64.NO_WRAP)
             val wsReq = ("GET $tunnelPath HTTP/1.1\\r\\n" +
                 "Host: $sniHost\\r\\n" +
+                "User-Agent: Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36\\r\\n" +
+                "Pragma: no-cache\\r\\n" +
+                "Cache-Control: no-cache\\r\\n" +
                 "Upgrade: websocket\\r\\n" +
                 "Connection: Upgrade\\r\\n" +
                 "Sec-WebSocket-Key: $wsKey\\r\\n" +
@@ -6461,6 +6626,109 @@ class NabzUpdateFileProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
+''')
+
+        # 6b2. app/src/main/java/com/nabz/tunnel/NabzInstallResultReceiver.kt
+        z.writestr('app/src/main/java/com/nabz/tunnel/NabzInstallResultReceiver.kt', '''package com.nabz.tunnel
+
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import android.util.Log
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class NabzInstallResultReceiver : BroadcastReceiver() {
+    companion object {
+        const val TAG = "NABZ_INSTALL_RX"
+        const val ACTION_SESSION_COMMIT = "com.nabz.tunnel.INSTALL_SESSION_COMMIT"
+        const val ACTION_APK_INSTALL_RESULT = "com.nabz.tunnel.APK_INSTALL_RESULT"
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+        val extraMsg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
+        Log.i(TAG, "PackageInstaller status=$status msg=$extraMsg")
+
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirmIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+                if (confirmIntent != null) {
+                    try {
+                        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(confirmIntent)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Unable to open installer prompt: ${e.message}")
+                    }
+                }
+                context.sendBroadcast(Intent(ACTION_APK_INSTALL_RESULT).apply {
+                    setPackage(context.packageName)
+                    putExtra("status", "PENDING_USER_ACTION")
+                    putExtra("verified", false)
+                    putExtra("cancelled", false)
+                    putExtra("error", "")
+                })
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                val prefs = context.getSharedPreferences("nabz_config_store", Context.MODE_PRIVATE)
+                val updatedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                prefs.edit()
+                    .remove("pending_apk_target_code")
+                    .remove("pending_apk_target_name")
+                    .putString("last_apk_updated_at", updatedAt)
+                    .commit()
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(202)
+                } catch (_: Exception) {}
+                context.sendBroadcast(Intent(ACTION_APK_INSTALL_RESULT).apply {
+                    setPackage(context.packageName)
+                    putExtra("status", "SUCCESS")
+                    putExtra("verified", true)
+                    putExtra("cancelled", false)
+                    putExtra("error", "")
+                })
+            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                val prefs = context.getSharedPreferences("nabz_config_store", Context.MODE_PRIVATE)
+                prefs.edit()
+                    .remove("pending_apk_target_code")
+                    .remove("pending_apk_target_name")
+                    .commit()
+                context.sendBroadcast(Intent(ACTION_APK_INSTALL_RESULT).apply {
+                    setPackage(context.packageName)
+                    putExtra("status", "CANCELLED")
+                    putExtra("verified", false)
+                    putExtra("cancelled", true)
+                    putExtra("error", "Installation was cancelled by user")
+                })
+            }
+            else -> {
+                val prefs = context.getSharedPreferences("nabz_config_store", Context.MODE_PRIVATE)
+                prefs.edit()
+                    .remove("pending_apk_target_code")
+                    .remove("pending_apk_target_name")
+                    .commit()
+                context.sendBroadcast(Intent(ACTION_APK_INSTALL_RESULT).apply {
+                    setPackage(context.packageName)
+                    putExtra("status", "FAILED")
+                    putExtra("verified", false)
+                    putExtra("cancelled", false)
+                    putExtra("error", if (extraMsg.isNotEmpty()) extraMsg else "Package installation failed (code $status)")
+                })
+            }
+        }
+    }
 }
 ''')
 

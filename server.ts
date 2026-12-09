@@ -1267,7 +1267,20 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
 
   const buildCurrentConfigBundle = () => {
     const provisionedGateways = getConfiguredGateways().filter((g) => g.provisioned && g.ip);
-    const mergedServers = [...SERVERS_DATA, ...provisionedGateways];
+    const envTunnels = loadEnvCustomTunnels().map((t) => ({
+      ...t,
+      dns: Array.isArray(t.dns) ? t.dns[0] || '94.140.14.14' : t.dns || '94.140.14.14',
+      secondaryDns: Array.isArray(t.dns) ? t.dns[1] || '1.1.1.2' : '1.1.1.2',
+      protocols: Array.isArray(t.protocols) ? t.protocols : ['V2Ray VLESS-WS-TLS'],
+    }));
+    const seenIds = new Set<string>();
+    const mergedServers: any[] = [];
+    for (const srv of [...SERVERS_DATA, ...provisionedGateways, ...envTunnels]) {
+      if (srv && srv.id && !seenIds.has(srv.id)) {
+        seenIds.add(srv.id);
+        mergedServers.push(srv);
+      }
+    }
     return buildVerifiedConfigBundle(
       CONFIG_VERSION,
       mergedServers,

@@ -5,10 +5,12 @@ import {
   RotateCw,
   Lock,
   ShieldCheck,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import type { VPNServer } from '../types/vpn';
 import { OperatorIcon } from './OperatorIcon';
-
+import { parseTunnelUriToServer } from '../utils/tunnelParser';
 import { getEffectiveUpdateOrigin, isNativeAndroidRuntime } from '../utils/updateOrigin';
 
 interface ServerModalProps {
@@ -32,20 +34,31 @@ export const ServerModal: React.FC<ServerModalProps> = ({
   servers,
   gateways,
   onSelectServer,
+  onAddCustomServer,
+  onRemoveCustomServer,
   isLocked = false,
 }) => {
   const [probingBest, setProbingBest] = useState(false);
   const [livePings, setLivePings] = useState<Record<string, number>>({});
+  const [showV2RayImport, setShowV2RayImport] = useState(false);
+  const [v2rayUriInput, setV2RayUriInput] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
 
   const bridge = typeof window !== 'undefined' ? (window as any).AndroidVpn : undefined;
   const apiBase = isNativeAndroidRuntime() ? getEffectiveUpdateOrigin() : '';
 
   const unifiedServers = useMemo(() => {
-    const activeBuiltins = servers.filter((s) => !s.isCustomTunnel && s.tunnelMode !== 'openvpn');
+    const customV2Ray = servers.filter((s) => s.isCustomTunnel && s.tunnelMode !== 'openvpn');
+    const provisionedV2Ray = servers.filter(
+      (s) => !s.isCustomTunnel && s.isFullVpnGateway && s.provisioned && s.tunnelMode !== 'openvpn'
+    );
+    const activeBuiltins = servers.filter(
+      (s) => !s.isCustomTunnel && !s.isFullVpnGateway && s.tunnelMode !== 'openvpn'
+    );
     const seenIds = new Set<string>();
     const all: VPNServer[] = [];
-    for (const s of [...activeBuiltins, ...gateways]) {
-      if (!seenIds.has(s.id)) {
+    for (const s of [...customV2Ray, ...provisionedV2Ray, ...activeBuiltins, ...gateways]) {
+      if (s && s.id && !seenIds.has(s.id)) {
         seenIds.add(s.id);
         all.push(s);
       }
@@ -59,6 +72,21 @@ export const ServerModal: React.FC<ServerModalProps> = ({
   );
 
   if (!isOpen) return null;
+
+  const handleImportV2Ray = () => {
+    setImportError(null);
+    const parsed = parseTunnelUriToServer(v2rayUriInput);
+    if (!parsed.ok) {
+      setImportError(parsed.error);
+      return;
+    }
+    onAddCustomServer?.(parsed.server);
+    setV2RayUriInput('');
+    setShowV2RayImport(false);
+    if (!isLocked) {
+      onSelectServer(parsed.server);
+    }
+  };
 
   const handleProbeAll = async () => {
     setProbingBest(true);
@@ -135,18 +163,60 @@ export const ServerModal: React.FC<ServerModalProps> = ({
               Select Server
             </h2>
             <p className="text-[11px] font-semibold text-slate-500 truncate">
-              Encrypted DNS Shields &amp; Provisioned VPN Gateways
+              V2Ray Tunnels, Encrypted DNS Shields &amp; Regional Gateways
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Server List"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onAddCustomServer && (
+              <button
+                type="button"
+                onClick={() => {
+                  setImportError(null);
+                  setShowV2RayImport((v) => !v);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-[#ab1d96]/10 text-[#ab1d96] hover:bg-[#ab1d96]/20 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add V2Ray</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Server List"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
+
+        {showV2RayImport && (
+          <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
+            <label className="block text-[11px] font-bold text-slate-700">
+              Import V2Ray Server URI (vless://, trojan://, hy2://)
+            </label>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={v2rayUriInput}
+                onChange={(e) => setV2RayUriInput(e.target.value)}
+                placeholder="vless://uuid@host:443?type=ws&sni=..."
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-[#ab1d96]"
+              />
+              <button
+                type="button"
+                onClick={handleImportV2Ray}
+                className="px-3 py-1.5 rounded-lg bg-[#ab1d96] text-white text-xs font-bold hover:opacity-90 transition cursor-pointer shrink-0"
+              >
+                Save
+              </button>
+            </div>
+            {importError && (
+              <p className="text-[11px] font-semibold text-rose-600">{importError}</p>
+            )}
+          </div>
+        )}
 
         {isLocked && (
           <div className="px-3.5 py-2 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs font-bold text-amber-800">
@@ -162,8 +232,14 @@ export const ServerModal: React.FC<ServerModalProps> = ({
             const isUnavailable = !srv.provisioned || (srv.id !== 'auto-select' && !srv.ip);
             const disabled = isLocked || isUnavailable;
             const ping = livePings[srv.id] ?? srv.latencyMs;
+            const isV2Ray =
+              srv.tunnelMode === 'vless-ws-tls' ||
+              srv.tunnelMode === 'vless-tls' ||
+              srv.tunnelMode === 'trojan-tls';
             const roleLabel = isUnavailable
               ? 'Unavailable'
+              : isV2Ray
+              ? 'V2Ray'
               : srv.isFullVpnGateway
               ? 'Full VPN'
               : srv.adBlockEnabled
@@ -213,7 +289,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
                           isUnavailable
                             ? 'bg-slate-200 text-slate-600'
-                            : srv.isFullVpnGateway
+                            : isV2Ray || srv.isFullVpnGateway
                             ? 'bg-emerald-100 text-emerald-800'
                             : srv.adBlockEnabled
                             ? 'bg-emerald-100 text-emerald-800'
@@ -236,6 +312,16 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                     <span className="text-[11px] font-mono font-bold text-emerald-700">
                       {ping}ms
                     </span>
+                  )}
+                  {srv.isCustomTunnel && onRemoveCustomServer && !isLocked && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveCustomServer(srv.id)}
+                      aria-label={`Remove ${srv.name}`}
+                      className="p-1 text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   )}
                   {isSelected && !isUnavailable ? (
                     <Check className="w-4 h-4 text-emerald-600 shrink-0" />

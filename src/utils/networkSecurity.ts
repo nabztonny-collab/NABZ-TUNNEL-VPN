@@ -205,6 +205,12 @@ export interface RawGatewayConfig {
   port?: number;
   dns?: string;
   secondaryDns?: string;
+  tunnelMode?: VPNServer['tunnelMode'];
+  tunnelPath?: string;
+  authUser?: string;
+  authSecret?: string;
+  adBlockEnabled?: boolean;
+  youtubeAdFreeRegion?: boolean;
   regionLabel?: string;
   loadPct?: number | null;
 }
@@ -237,6 +243,32 @@ export function loadProvisionedGateways(rawJson?: string): VPNServer[] {
       continue;
     }
 
+    const tunnelModeRaw = typeof gw.tunnelMode === 'string' ? gw.tunnelMode.trim().toLowerCase() : '';
+    const isNativeV2RayMode =
+      tunnelModeRaw === 'vless-ws-tls' ||
+      tunnelModeRaw === 'vless-tls' ||
+      tunnelModeRaw === 'trojan-tls' ||
+      tunnelModeRaw === 'hysteria2' ||
+      tunnelModeRaw === 'socks5' ||
+      tunnelModeRaw === 'http-connect';
+    const tunnelMode = (isNativeV2RayMode ? tunnelModeRaw : 'vless-ws-tls') as VPNServer['tunnelMode'];
+    const authSecret = typeof gw.authSecret === 'string' ? gw.authSecret.trim() : '';
+    const authUser = typeof gw.authUser === 'string' ? gw.authUser.trim() : '';
+    const tunnelPath = typeof gw.tunnelPath === 'string' && gw.tunnelPath.trim() ? gw.tunnelPath.trim() : '/';
+    const nativeV2RayReady =
+      (tunnelModeRaw === 'socks5' || tunnelModeRaw === 'http-connect') ||
+      ((tunnelModeRaw === 'vless-ws-tls' || tunnelModeRaw === 'vless-tls' || tunnelModeRaw === 'trojan-tls' || tunnelModeRaw === 'hysteria2') && authSecret.length > 0);
+    const protocolLabel =
+      tunnelModeRaw === 'vless-ws-tls'
+        ? 'V2Ray VLESS-WS-TLS'
+        : tunnelModeRaw === 'vless-tls'
+        ? 'V2Ray VLESS-TLS'
+        : tunnelModeRaw === 'trojan-tls'
+        ? 'V2Ray Trojan-TLS'
+        : tunnelModeRaw === 'hysteria2'
+        ? 'Hysteria2 QUIC-TLS'
+        : 'WireGuard (Authorized Gateway)';
+
     const idx = slots.findIndex((s) => s.id === id);
     const updated: VPNServer = {
       id,
@@ -250,25 +282,33 @@ export function loadProvisionedGateways(rawJson?: string): VPNServer[] {
       host,
       ip,
       port,
-      dns: typeof gw.dns === 'string' && net.isIP(gw.dns.trim()) ? gw.dns.trim() : '1.1.1.2',
+      dns: typeof gw.dns === 'string' && net.isIP(gw.dns.trim()) ? gw.dns.trim() : '94.140.14.14',
       secondaryDns:
-        typeof gw.secondaryDns === 'string' && net.isIP(gw.secondaryDns.trim()) ? gw.secondaryDns.trim() : '9.9.9.9',
-      category: 'vpn-gateway',
+        typeof gw.secondaryDns === 'string' && net.isIP(gw.secondaryDns.trim()) ? gw.secondaryDns.trim() : '1.1.1.2',
+      tunnelMode,
+      tunnelPath,
+      ...(authUser ? { authUser } : {}),
+      ...(authSecret ? { authSecret } : {}),
+      adBlockEnabled: typeof gw.adBlockEnabled === 'boolean' ? gw.adBlockEnabled : true,
+      youtubeAdFreeRegion: Boolean(gw.youtubeAdFreeRegion),
+      category: nativeV2RayReady ? 'v2ray-tunnel' : 'vpn-gateway',
       isFullVpnGateway: true,
       provisioned: true,
       regionLabel:
         typeof gw.regionLabel === 'string' && gw.regionLabel.trim()
           ? gw.regionLabel.trim()
-          : slots[idx]?.regionLabel || 'Authorized WireGuard Gateway',
+          : slots[idx]?.regionLabel || (nativeV2RayReady ? protocolLabel : 'Authorized WireGuard Gateway'),
       loadPct:
         typeof gw.loadPct === 'number' && Number.isFinite(gw.loadPct)
           ? Math.max(0, Math.min(100, Math.round(gw.loadPct)))
           : null,
       packetLossPct: null,
       jitterMs: null,
-      supportedInNativeEngine: false, // Full WireGuard crypto runs via external WireGuard client until userspace WG integration
-      safetyFeature: 'Provisioned Authorized WireGuard Gateway (Keypair Config Required)',
-      protocols: ['WireGuard (Authorized Gateway)'],
+      supportedInNativeEngine: nativeV2RayReady,
+      safetyFeature: nativeV2RayReady
+        ? `${protocolLabel} + TLS 1.3 + DoH Ad-Shield`
+        : 'Provisioned Authorized WireGuard Gateway (Keypair Config Required)',
+      protocols: [protocolLabel as any],
     };
 
     if (idx >= 0) {
