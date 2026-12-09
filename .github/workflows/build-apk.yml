@@ -67,7 +67,7 @@ jobs:
           NABZ_KEY_PASS: ${{ secrets.NABZ_KEY_PASS }}
         shell: bash
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
           python3 scripts/build_apk.py
 
