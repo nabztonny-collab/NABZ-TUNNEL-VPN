@@ -28,8 +28,6 @@ interface UpdateConfigModalProps {
   activePayloads?: NetworkPayload[];
   onUpdateSuccess: (newVersion: string) => void;
   onApplyConfigBundle?: (bundle: ConfigBundlePayload) => void;
-  onRollbackConfig?: () => Promise<boolean> | boolean;
-  hasConfigBackup?: boolean;
   initialManifest?: UpdateManifest | null;
   onManifestUpdated?: (manifest: UpdateManifest, installedCode: number, installedVersion: string) => void;
 }
@@ -74,14 +72,11 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   activePayloads = [],
   onUpdateSuccess,
   onApplyConfigBundle,
-  onRollbackConfig,
-  hasConfigBackup = false,
   initialManifest = null,
   onManifestUpdated,
 }) => {
   const [checking, setChecking] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
-  const [rollingBack, setRollingBack] = useState(false);
   const [awaitingInstallConfirm, setAwaitingInstallConfirm] = useState(false);
   const [apkProgressPct, setApkProgressPct] = useState(0);
 
@@ -233,23 +228,24 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         }));
         onManifestUpdated?.(m, instCode, instName);
       } else {
+        const cacheBust = `t=${Date.now()}`;
         const candidates = Array.from(
           new Set(
             isNativeApk
               ? [
-                  joinUpdateUrl(activeOrigin, '/updates/manifest.json'),
-                  joinUpdateUrl(activeOrigin, '/public/update-manifest.json'),
-                  joinUpdateUrl(activeOrigin, '/api/updates/manifest'),
-                  joinUpdateUrl(activeOrigin, '/update-manifest.json'),
+                  `${joinUpdateUrl(activeOrigin, '/updates/manifest.json')}?${cacheBust}`,
+                  `${joinUpdateUrl(activeOrigin, '/public/update-manifest.json')}?${cacheBust}`,
+                  `${joinUpdateUrl(activeOrigin, '/api/updates/manifest')}?${cacheBust}`,
+                  `${joinUpdateUrl(activeOrigin, '/update-manifest.json')}?${cacheBust}`,
                 ]
               : [
-                  '/updates/manifest.json',
-                  '/api/updates/manifest',
-                  './updates/manifest.json',
-                  './public/update-manifest.json',
-                  './update-manifest.json',
-                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/updates/manifest.json'),
-                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/public/update-manifest.json'),
+                  `/updates/manifest.json?${cacheBust}`,
+                  `/api/updates/manifest?${cacheBust}`,
+                  `./updates/manifest.json?${cacheBust}`,
+                  `./public/update-manifest.json?${cacheBust}`,
+                  `./update-manifest.json?${cacheBust}`,
+                  `${joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/updates/manifest.json')}?${cacheBust}`,
+                  `${joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/public/update-manifest.json')}?${cacheBust}`,
                 ]
           )
         );
@@ -343,34 +339,6 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   const hasConfigUpdate = Boolean(hasVersionConfigUpdate || hasBundleDiff);
   const hasUpdateFound = Boolean(hasApkUpdate || hasConfigUpdate);
 
-  const handleRollback = async () => {
-    if (!onRollbackConfig && typeof bridge?.rollbackConfig !== 'function') return;
-    setRollingBack(true);
-    setFeedback(null);
-    try {
-      const ok = onRollbackConfig ? await onRollbackConfig() : false;
-      refreshInstalledInfo();
-      if (ok) {
-        setFeedback({
-          type: 'success',
-          text: 'Rolled back to previous verified configuration snapshot.',
-        });
-      } else {
-        setFeedback({
-          type: 'warn',
-          text: 'No previous configuration snapshot is available to restore.',
-        });
-      }
-    } catch (e: any) {
-      setFeedback({
-        type: 'error',
-        text: e?.message || 'Rollback failed.',
-      });
-    } finally {
-      setRollingBack(false);
-    }
-  };
-
   const handleUpdateNow = async () => {
     if (!manifest) return;
     const activeOrigin = resolveRemoteOrigin();
@@ -408,10 +376,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           const verified = await validateConfigBundleBrowser(manifest.configBundle);
           if (!verified.ok) throw new Error(verified.error);
           try {
-            const currentRaw = localStorage.getItem('nabz_active_config_v1');
-            if (currentRaw) {
-              localStorage.setItem('nabz_backup_config_v1', currentRaw);
-            }
+            localStorage.removeItem('nabz_backup_config_v1');
             localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
             localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
           } catch {}
@@ -508,7 +473,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     } catch (err: any) {
       setFeedback({
         type: 'error',
-        text: err?.message || 'Update failed; previous configuration and app preserved.',
+        text: err?.message || 'Update failed. Please try again.',
       });
     } finally {
       setUpdatingNow(false);
@@ -762,17 +727,6 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   <span>{checking ? 'SEARCHING FOR UPDATES...' : 'SEARCH FOR UPDATES'}</span>
                 </button>
               </div>
-            )}
-
-            {(hasConfigBackup || typeof bridge?.rollbackConfig === 'function') && (
-              <button
-                type="button"
-                onClick={handleRollback}
-                disabled={rollingBack || updatingNow || checking}
-                className="text-xs font-bold text-[#0c3592] hover:underline disabled:opacity-50 cursor-pointer pt-1"
-              >
-                {rollingBack ? 'Restoring Previous Config...' : 'Restore Previous Verified Configuration'}
-              </button>
             )}
           </div>
 

@@ -344,13 +344,6 @@ function NabzMainApp() {
   const [backgroundManifest, setBackgroundManifest] = useState<UpdateManifest | null>(null);
   const [hasUpdateAvailable, setHasUpdateAvailable] = useState<boolean>(false);
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string>(readDismissedUpdateKey);
-  const [hasConfigBackup, setHasConfigBackup] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem('nabz_backup_config_v1'));
-    } catch {
-      return false;
-    }
-  });
 
   // Stopwatch & Bounded Reconnect Refs
   const [durationSeconds, setDurationSeconds] = useState(0);
@@ -518,11 +511,7 @@ function NabzMainApp() {
   const applyVerifiedConfigBundle = useCallback((bundle: ConfigBundlePayload) => {
     const normBundleSha = String(bundle.bundleSha256 || '').trim().toLowerCase();
     try {
-      const currentRaw = localStorage.getItem('nabz_active_config_v1');
-      if (currentRaw) {
-        localStorage.setItem('nabz_backup_config_v1', currentRaw);
-        setHasConfigBackup(true);
-      }
+      localStorage.removeItem('nabz_backup_config_v1');
       localStorage.setItem('nabz_active_config_v1', JSON.stringify(bundle));
       localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
       if (normBundleSha) {
@@ -551,59 +540,13 @@ function NabzMainApp() {
     addLog(`Applied verified config bundle v${bundle.version}.`, 'success');
   }, [addLog]);
 
-  const handleRollbackConfig = useCallback(async (): Promise<boolean> => {
-    try {
-      const bridge = (window as any).AndroidVpn;
-      let rawBackup: string | null = null;
-      if (typeof bridge?.rollbackConfig === 'function') {
-        const resRaw = bridge.rollbackConfig();
-        const res = JSON.parse(resRaw || '{}');
-        if (res.ok && res.configBundle) {
-          rawBackup = JSON.stringify(res.configBundle);
-        }
-      }
-      if (!rawBackup) {
-        rawBackup = localStorage.getItem('nabz_backup_config_v1');
-      }
-      if (!rawBackup) return false;
-      const parsed = JSON.parse(rawBackup);
-      const check = await validateConfigBundleBrowser(parsed);
-      if (!check.ok) return false;
-      const normBundleSha = String(check.bundle.bundleSha256 || '').trim().toLowerCase();
-      appliedBundleSha256Ref.current = normBundleSha;
-      const savedCustom = loadSavedCustomServers();
-      setServersList((prev) => {
-        const embeddedOvpn = prev.filter((s) => s.tunnelMode === 'openvpn');
-        const mergedServers: VPNServer[] = [...check.bundle.servers];
-        for (const cs of [...savedCustom, ...embeddedOvpn]) {
-          if (!mergedServers.some((m) => m.id === cs.id)) mergedServers.push(cs);
-        }
-        serversListRef.current = mergedServers;
-        setSelectedServer((cur) => mergedServers.find((s) => s.id === cur.id) || mergedServers[0]);
-        return mergedServers;
-      });
-      setConfigVersion(check.bundle.version);
-      configVersionRef.current = check.bundle.version;
-      setPayloadsList(check.bundle.payloads);
-      payloadsListRef.current = check.bundle.payloads;
-      setSelectedPayload(
-        (prev) => check.bundle.payloads.find((p) => p.id === prev.id) || check.bundle.payloads[0]
-      );
-      localStorage.setItem('nabz_active_config_v1', JSON.stringify(check.bundle));
-      if (normBundleSha) {
-        localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, normBundleSha);
-      }
-      addLog(`Restored previous verified config v${check.bundle.version}.`, 'warn');
-      return true;
-    } catch {
-      return false;
-    }
-  }, [addLog]);
-
   useEffect(() => {
     let active = true;
     async function restoreSavedConfig() {
       try {
+        try {
+          localStorage.removeItem('nabz_backup_config_v1');
+        } catch {}
         const nativeRaw = (window as any).AndroidVpn?.getStoredConfig?.();
         const rawStr =
           nativeRaw && String(nativeRaw).trim()
@@ -841,23 +784,24 @@ function NabzMainApp() {
         }
 
         const effectiveOrigin = getEffectiveUpdateOrigin();
+        const cacheBust = `t=${Date.now()}`;
         const endpoints = Array.from(
           new Set(
             isNativeWebView()
               ? [
-                  joinUpdateUrl(effectiveOrigin, '/updates/manifest.json'),
-                  joinUpdateUrl(effectiveOrigin, '/public/update-manifest.json'),
-                  joinUpdateUrl(effectiveOrigin, '/api/updates/manifest'),
-                  joinUpdateUrl(effectiveOrigin, '/update-manifest.json'),
+                  `${joinUpdateUrl(effectiveOrigin, '/updates/manifest.json')}?${cacheBust}`,
+                  `${joinUpdateUrl(effectiveOrigin, '/public/update-manifest.json')}?${cacheBust}`,
+                  `${joinUpdateUrl(effectiveOrigin, '/api/updates/manifest')}?${cacheBust}`,
+                  `${joinUpdateUrl(effectiveOrigin, '/update-manifest.json')}?${cacheBust}`,
                 ]
               : [
-                  '/updates/manifest.json',
-                  '/api/updates/manifest',
-                  './updates/manifest.json',
-                  './public/update-manifest.json',
-                  './update-manifest.json',
-                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/updates/manifest.json'),
-                  joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/public/update-manifest.json'),
+                  `/updates/manifest.json?${cacheBust}`,
+                  `/api/updates/manifest?${cacheBust}`,
+                  `./updates/manifest.json?${cacheBust}`,
+                  `./public/update-manifest.json?${cacheBust}`,
+                  `./update-manifest.json?${cacheBust}`,
+                  `${joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/updates/manifest.json')}?${cacheBust}`,
+                  `${joinUpdateUrl(DEFAULT_UPDATE_ORIGIN, '/public/update-manifest.json')}?${cacheBust}`,
                 ]
           )
         );
@@ -2129,8 +2073,6 @@ function NabzMainApp() {
         activeServers={serversList}
         activePayloads={payloadsList}
         initialManifest={backgroundManifest}
-        hasConfigBackup={hasConfigBackup}
-        onRollbackConfig={handleRollbackConfig}
         onManifestUpdated={(m, instCode) => {
           evaluateUpdateManifest(m, instCode);
         }}

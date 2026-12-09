@@ -2036,15 +2036,17 @@ class MainActivity : Activity() {
                         .remove("active_config_json")
                         .remove("active_config_version")
                         .remove("active_config_bundle_sha256")
+                        .remove("backup_config_json")
                         .commit()
                     storedVer = "10.0.23"
+                } else if (prefs.contains("backup_config_json")) {
+                    prefs.edit().remove("backup_config_json").apply()
                 }
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
                 } else {
                     true
                 }
-                val hasBackup = !prefs.getString("backup_config_json", "").isNullOrEmpty()
                 JSONObject().apply {
                     put("versionName", info.versionName ?: "10.0.23")
                     put("versionCode", vCode)
@@ -2055,7 +2057,6 @@ class MainActivity : Activity() {
                     put("canInstallPackages", canInstall)
                     put("storedConfigVersion", storedVer)
                     put("storedConfigBundleSha256", prefs.getString("active_config_bundle_sha256", ""))
-                    put("hasBackupConfig", hasBackup)
                     put("lastConfigUpdatedAt", prefs.getString("last_config_updated_at", ""))
                     put("lastApkUpdatedAt", prefs.getString("last_apk_updated_at", ""))
                 }.toString()
@@ -2071,61 +2072,20 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun getStoredConfig(): String {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.contains("backup_config_json")) {
+                prefs.edit().remove("backup_config_json").apply()
+            }
             val storedVer = prefs.getString("active_config_version", "") ?: ""
             if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.23") < 0)) {
                 prefs.edit()
                     .remove("active_config_json")
                     .remove("active_config_version")
                     .remove("active_config_bundle_sha256")
+                    .remove("backup_config_json")
                     .commit()
                 return ""
             }
             return prefs.getString("active_config_json", "") ?: ""
-        }
-
-        @JavascriptInterface
-        fun rollbackConfig(): String {
-            return try {
-                val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                val backupStr = prefs.getString("backup_config_json", null)
-                if (backupStr.isNullOrBlank()) {
-                    return JSONObject().apply {
-                        put("ok", false)
-                        put("error", "No previous verified configuration backup available.")
-                    }.toString()
-                }
-                val bundle = JSONObject(backupStr)
-                val err = validateRemoteConfigBundle(bundle)
-                if (err != null) {
-                    return JSONObject().apply {
-                        put("ok", false)
-                        put("error", "Stored backup failed validation: $err")
-                    }.toString()
-                }
-                val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
-                val rolledVer = bundle.optString("version", "10.0.23")
-                val rolledSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
-                val rolledContentSha = computeContentOnlySha256(bundle)
-                prefs.edit()
-                    .putString("active_config_json", bundle.toString())
-                    .putString("active_config_version", rolledVer)
-                    .putString("active_config_bundle_sha256", rolledSha)
-                    .putString("active_config_content_sha256", rolledContentSha)
-                    .putString("last_config_updated_at", updatedAt)
-                    .remove("backup_config_json")
-                    .commit()
-                JSONObject().apply {
-                    put("ok", true)
-                    put("configVersion", rolledVer)
-                    put("updatedAt", updatedAt)
-                    put("configBundle", bundle)
-                }.toString()
-            } catch (e: Exception) {
-                JSONObject().apply {
-                    put("ok", false)
-                    put("error", e.message ?: "Failed to roll back configuration")
-                }.toString()
-            }
         }
 
         private fun compareVersionsKotlin(a: String, b: String): Int {
@@ -2207,10 +2167,11 @@ class MainActivity : Activity() {
 
         private fun fetchRemoteManifestOnly(originUrl: String): JSONObject {
             val candidates = listOf("/updates/manifest.json", "/public/update-manifest.json", "/api/updates/manifest", "/update-manifest.json")
+            val cacheBust = "?t=${System.currentTimeMillis()}"
             var lastErr: Exception? = null
             for (suffix in candidates) {
                 try {
-                    val manifestUrl = resolveHttpsOriginUrl(originUrl, suffix)
+                    val manifestUrl = resolveHttpsOriginUrl(originUrl, "$suffix$cacheBust")
                     val raw = fetchHttpsText(manifestUrl, 9000)
                     return JSONObject(raw)
                 } catch (e: Exception) {
@@ -2222,10 +2183,11 @@ class MainActivity : Activity() {
 
         private fun fetchManifestWithFallback(originUrl: String): Pair<JSONObject, String> {
             val candidates = listOf("/updates/manifest.json", "/public/update-manifest.json", "/api/updates/manifest", "/update-manifest.json")
+            val cacheBust = "?t=${System.currentTimeMillis()}"
             var lastErr: Exception? = null
             for (suffix in candidates) {
                 try {
-                    val manifestUrl = resolveHttpsOriginUrl(originUrl, suffix)
+                    val manifestUrl = resolveHttpsOriginUrl(originUrl, "$suffix$cacheBust")
                     val raw = fetchHttpsText(manifestUrl, 9000)
                     return Pair(JSONObject(raw), "remote")
                 } catch (e: Exception) {
@@ -2271,7 +2233,6 @@ class MainActivity : Activity() {
             probeExecutor.execute {
                 val reply = JSONObject()
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                val previousConfig = prefs.getString("active_config_json", null)
                 try {
                     val (manifest, sourceMode) = fetchManifestWithFallback(originUrl)
                     val bundle = manifest.optJSONObject("configBundle")
@@ -2284,9 +2245,7 @@ class MainActivity : Activity() {
                     val appliedBundleSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
                     val appliedContentSha = computeContentOnlySha256(bundle)
                     val editor = prefs.edit()
-                    if (!previousConfig.isNullOrEmpty()) {
-                        editor.putString("backup_config_json", previousConfig)
-                    }
+                    editor.remove("backup_config_json")
                     editor.putString("active_config_json", bundle.toString())
                     editor.putString("active_config_version", bundle.optString("version", "10.0.23"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
@@ -2304,14 +2263,12 @@ class MainActivity : Activity() {
 
                     reply.put("ok", true)
                     reply.put("source", sourceMode)
-                    reply.put("rolledBack", false)
                     reply.put("configVersion", bundle.optString("version"))
                     reply.put("updatedAt", updatedAt)
                     reply.put("configBundle", bundle)
                 } catch (e: Exception) {
                     reply.put("ok", false)
-                    reply.put("rolledBack", !previousConfig.isNullOrEmpty())
-                    reply.put("error", e.message ?: "Configuration update rejected; prior config preserved.")
+                    reply.put("error", e.message ?: "Configuration update rejected.")
                 }
                 val safePayload = JSONObject.quote(reply.toString())
                 evalJs("window.onConfigUpdateResult && window.onConfigUpdateResult(JSON.parse($safePayload));")
