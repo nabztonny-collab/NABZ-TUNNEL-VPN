@@ -155,6 +155,8 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
       : 'Proxy Active — Protection unavailable (VPN Off)'
     : 'Hotspot Tether Ready — Toggle to Share';
 
+  const proxyDigitsClass = palette.isDark ? 'text-red-400 font-bold' : 'text-red-600 font-bold';
+
   return (
     <div className={`fixed inset-0 z-50 flex justify-center ${palette.backdropBg}`}>
       <div className={`w-full max-w-md h-full flex flex-col ${palette.pageBgGradient} shadow-2xl overflow-hidden`}>
@@ -191,7 +193,10 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
             {status.running && (
               <>
                 <p className={`text-[11px] font-mono ${palette.cardBody}`}>
-                  {status.gatewayIp}:{status.httpPort} &bull; Clients: {status.activeClients} &bull;{' '}
+                  <span className={proxyDigitsClass}>
+                    {status.gatewayIp}:{status.httpPort}
+                  </span>{' '}
+                  &bull; Clients: {status.activeClients} &bull;{' '}
                   {formatDurationSec(status.uptimeSec)} &bull; ↑ {formatBytes(status.bytesUp)} / ↓{' '}
                   {formatBytes(status.bytesDown)}
                 </p>
@@ -261,9 +266,12 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowProxyDetails((v) => !v)}
-                  className={`font-bold ${palette.accentText} hover:underline cursor-pointer`}
+                  className="font-bold hover:underline cursor-pointer"
                 >
-                  {status.gatewayIp}:{status.httpPort} (Click Here)
+                  <span className={`font-mono ${proxyDigitsClass}`}>
+                    {status.gatewayIp}:{status.httpPort}
+                  </span>{' '}
+                  <span className={palette.accentText}>(Click Here)</span>
                 </button>
               </li>
               <li>6. Save settings to browse through the active NABZ proxy.</li>
@@ -296,7 +304,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
               <div className={`p-2.5 rounded-lg ${palette.infoBoxBg} border`}>
                 <span className={`text-[10px] ${palette.cardMuted} block`}>Proxy Hostname (IP)</span>
                 <div className="flex items-center justify-between gap-1 mt-0.5">
-                  <span className={`font-mono font-bold ${palette.cardTitle}`}>{status.gatewayIp}</span>
+                  <span className={`font-mono ${proxyDigitsClass}`}>{status.gatewayIp}</span>
                   <button
                     type="button"
                     onClick={() => copyText(status.gatewayIp, 'ip')}
@@ -314,7 +322,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
               <div className={`p-2.5 rounded-lg ${palette.infoBoxBg} border`}>
                 <span className={`text-[10px] ${palette.cardMuted} block`}>Proxy Ports (HTTP / SOCKS5)</span>
                 <div className="flex items-center justify-between gap-1 mt-0.5">
-                  <span className={`font-mono font-bold ${palette.cardTitle}`}>
+                  <span className={`font-mono ${proxyDigitsClass}`}>
                     {status.httpPort} / {status.socks5Port}
                   </span>
                   <button
@@ -340,12 +348,12 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
               </div>
               <p>
                 <strong>Windows:</strong> Settings &rarr; Network &amp; internet &rarr; Proxy &rarr; Manual proxy setup &rarr; Address:{' '}
-                <code className={`font-mono font-bold ${palette.cardTitle}`}>{status.gatewayIp}</code>, Port:{' '}
-                <code className={`font-mono font-bold ${palette.cardTitle}`}>{status.httpPort}</code> &rarr; Save.
+                <code className={`font-mono ${proxyDigitsClass}`}>{status.gatewayIp}</code>, Port:{' '}
+                <code className={`font-mono ${proxyDigitsClass}`}>{status.httpPort}</code> &rarr; Save.
               </p>
               <p>
                 <strong>macOS:</strong> System Settings &rarr; Wi-Fi &rarr; Details &rarr; Proxies &rarr; Enable Web Proxy (HTTP) &amp; Secure Web Proxy (HTTPS):{' '}
-                <code className={`font-mono font-bold ${palette.cardTitle}`}>{status.gatewayIp}:{status.httpPort}</code>.
+                <code className={`font-mono ${proxyDigitsClass}`}>{status.gatewayIp}:{status.httpPort}</code>.
               </p>
               <div className={`flex items-center gap-1.5 font-bold ${palette.cardTitle} pt-1`}>
                 <Smartphone className={`w-3.5 h-3.5 ${palette.iconAccentText}`} />
@@ -353,8 +361,8 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
               </div>
               <p>
                 Wi-Fi &rarr; Modify Network &rarr; Advanced &rarr; Proxy: <strong>Manual</strong> &rarr; Hostname{' '}
-                <code className={`font-mono font-bold ${palette.cardTitle}`}>{status.gatewayIp}</code>, Port{' '}
-                <code className={`font-mono font-bold ${palette.cardTitle}`}>{status.httpPort}</code>.
+                <code className={`font-mono ${proxyDigitsClass}`}>{status.gatewayIp}</code>, Port{' '}
+                <code className={`font-mono ${proxyDigitsClass}`}>{status.httpPort}</code>.
               </p>
             </div>
 
@@ -366,7 +374,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                     type="number"
                     value={httpPort}
                     onChange={(e) => setHttpPort(e.target.value)}
-                    className={`w-full px-2 py-1.5 rounded ${palette.isDark ? 'bg-[#12071b] text-white' : 'bg-slate-50 text-slate-900'} border ${palette.cardBorder} font-mono text-xs`}
+                    className={`w-full px-2 py-1.5 rounded ${palette.isDark ? 'bg-[#12071b]' : 'bg-slate-50'} ${proxyDigitsClass} border ${palette.cardBorder} font-mono text-xs`}
                   />
                 </div>
                 <div>
@@ -375,7 +383,7 @@ export const HotshareModal: React.FC<HotshareModalProps> = ({
                     type="number"
                     value={socks5Port}
                     onChange={(e) => setSocks5Port(e.target.value)}
-                    className={`w-full px-2 py-1.5 rounded ${palette.isDark ? 'bg-[#12071b] text-white' : 'bg-slate-50 text-slate-900'} border ${palette.cardBorder} font-mono text-xs`}
+                    className={`w-full px-2 py-1.5 rounded ${palette.isDark ? 'bg-[#12071b]' : 'bg-slate-50'} ${proxyDigitsClass} border ${palette.cardBorder} font-mono text-xs`}
                   />
                 </div>
               </div>

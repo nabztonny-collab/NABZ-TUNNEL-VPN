@@ -1,17 +1,17 @@
 {
-  "latestVersion": "10.0.25",
-  "latestVersionCode": 190087,
-  "configVersion": "10.0.25",
+  "latestVersion": "10.0.26",
+  "latestVersionCode": 190088,
+  "configVersion": "10.0.26",
   "minSupportedSdk": 26,
   "minSupportedVersionCode": 190080,
   "mandatory": false,
-  "publishedAt": "2026-12-10T13:09:33.114Z",
+  "publishedAt": "2026-12-10T13:23:13.033Z",
   "releaseNotes": [
-    "v10.0.25 (190087) Upgrade for v10.0.24 and earlier users",
+    "v10.0.26 (190088) Upgrade for v10.0.25 and earlier users",
+    "High-contrast red proxy IP and port digits across Hotshare proxy setup and status views",
+    "Strict post-install Update Success gating verified only after upgraded features activate",
     "Cross-device CSS compatibility fix ensuring M/D/G/B themes render on all Android WebViews & mobile browsers",
-    "Opposite-facing upload cloud silhouette with upward upload arrow on home & speed test meters",
-    "Real background OTA bundle installation, verified SHA-256 sync, and immediate Service Worker cache refresh",
-    "Hardened VpnService encrypted DNS shield, zero-log privacy mode, and forward-only release enforcement"
+    "Opposite-facing upload cloud with upward arrow and hardened VpnService encrypted DNS shield"
   ],
   "apkAvailable": true,
   "apkUrl": "/updates/latest.apk",
@@ -20,15 +20,15 @@
   "signingCertSha256": "3254653d6c4f766ac685ac6d2d73d4723b63f38278cb03dd4be0e52a5a4825ea",
   "otaAvailable": true,
   "otaUrl": "/updates/ota-web.zip",
-  "otaSizeBytes": 1749248,
-  "otaSha256": "06798ed7583f34a5bd3ca2a1eac081f6a3ce0fbd7c5285edd824b5a1fcba0a32",
+  "otaSizeBytes": 1749349,
+  "otaSha256": "b4c5f817bb9a949112967cd64aef2b8d17e5709d46fe168ed608cef0f5c90ffd",
   "onlineNodes": 17,
   "totalNodes": 17,
   "provisionedGateways": 0,
   "totalGatewaySlots": 0,
   "configBundle": {
-    "version": "10.0.25",
-    "issuedAt": "2026-12-10T05:00:00.000Z",
+    "version": "10.0.26",
+    "issuedAt": "2026-12-10T05:30:00.000Z",
     "servers": [
       {
         "id": "auto-select",
@@ -811,6 +811,6 @@
         "unsupportedReason": "QUIC Hysteria 2 UDP transport requires an external Hysteria server endpoint or TLS-wrapped gateway config."
       }
     ],
-    "bundleSha256": "376ed112cacbbab281bccde7f95a64c51071f83ce0070a3e261a7b09cdf75143"
+    "bundleSha256": "f3ba53a8c34af09959af3a8030d31d981594d7ff566415a5d40bb1efbd30360c"
   }
 }

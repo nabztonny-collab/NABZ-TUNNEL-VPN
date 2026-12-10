@@ -27,7 +27,7 @@ export const AppleSetupModal: React.FC<AppleSetupModalProps> = ({
   selectedPayload,
   username,
   theme = 'magenta',
-  version = '10.0.25',
+  version = '10.0.26',
 }) => {
   const palette = getThemePalette(theme);
   const [activeTab, setActiveTab] = useState<'profile' | 'wireguard' | 'hotshare' | 'pwa'>('profile');
