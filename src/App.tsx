@@ -26,11 +26,14 @@ import {
   APPLIED_RELEASE_CODE_STORAGE_KEY,
   APPLIED_RELEASE_VERSION_STORAGE_KEY,
   DISMISSED_UPDATE_KEY_STORAGE_KEY,
+  PENDING_UPDATE_SUCCESS_STORAGE_KEY,
   WELCOME_ACK_STORAGE_KEY,
   buildWelcomeVersionKey,
+  evaluateCompletedUpgradePopup,
   getUpdateReleaseKey,
   shouldShowUpdateBanner,
   shouldShowWelcomePopup,
+  type PendingUpdateSuccessRecord,
 } from './utils/updateState';
 import { soundManager } from './utils/soundEffects';
 import { HeaderBar } from './components/HeaderBar';
@@ -412,9 +415,51 @@ function NabzMainApp() {
       .then(() => {
         if (!active) return;
         try {
-          const msg = String((window as any).AndroidVpn?.consumePendingUpdateSuccess?.() || '').trim();
-          if (msg) {
-            triggerUpdateSuccessPopup(msg);
+          const rawNative = String((window as any).AndroidVpn?.consumePendingUpdateSuccess?.() || '').trim();
+          if (rawNative) {
+            let nativePending: PendingUpdateSuccessRecord | null = null;
+            let nativeOtaVerified = true;
+            if (rawNative.startsWith('{')) {
+              const parsed = JSON.parse(rawNative);
+              nativePending = {
+                message: String(parsed.message || 'Update Success'),
+                targetCode: Number(parsed.targetCode || 0) || 0,
+                targetVersion: String(parsed.targetVersion || ''),
+              };
+              nativeOtaVerified = parsed.otaVerified !== false;
+            } else {
+              nativePending = {
+                message: rawNative,
+                targetCode: BUNDLED_VERSION_CODE,
+                targetVersion: BUNDLED_CONFIG_VERSION,
+              };
+            }
+            const verdict = evaluateCompletedUpgradePopup(
+              nativePending,
+              BUNDLED_VERSION_CODE,
+              nativeOtaVerified
+            );
+            if (verdict.shouldShowPopup) {
+              triggerUpdateSuccessPopup(verdict.message);
+            }
+            return;
+          }
+        } catch {}
+
+        try {
+          const rawWebPending = localStorage.getItem(PENDING_UPDATE_SUCCESS_STORAGE_KEY);
+          if (rawWebPending) {
+            localStorage.removeItem(PENDING_UPDATE_SUCCESS_STORAGE_KEY);
+            const parsed = JSON.parse(rawWebPending) as PendingUpdateSuccessRecord;
+            const verdict = evaluateCompletedUpgradePopup(parsed, BUNDLED_VERSION_CODE, true);
+            if (verdict.shouldShowPopup) {
+              localStorage.setItem(APPLIED_RELEASE_CODE_STORAGE_KEY, String(BUNDLED_VERSION_CODE));
+              localStorage.setItem(APPLIED_RELEASE_VERSION_STORAGE_KEY, BUNDLED_CONFIG_VERSION);
+              triggerUpdateSuccessPopup(verdict.message);
+            } else if (verdict.staleOrUnverified) {
+              localStorage.removeItem(APPLIED_RELEASE_CODE_STORAGE_KEY);
+              localStorage.removeItem(APPLIED_RELEASE_VERSION_STORAGE_KEY);
+            }
           }
         } catch {}
       });
@@ -575,15 +620,9 @@ function NabzMainApp() {
         try {
           localStorage.removeItem('nabz_backup_config_v1');
           const storedRelCode = Number(localStorage.getItem(APPLIED_RELEASE_CODE_STORAGE_KEY) || 0) || 0;
-          if (storedRelCode > 0 && storedRelCode < BUNDLED_VERSION_CODE) {
+          if (storedRelCode > 0 && storedRelCode !== BUNDLED_VERSION_CODE) {
             localStorage.removeItem(APPLIED_RELEASE_CODE_STORAGE_KEY);
             localStorage.removeItem(APPLIED_RELEASE_VERSION_STORAGE_KEY);
-          } else if (storedRelCode >= BUNDLED_VERSION_CODE) {
-            const storedRelVer = String(localStorage.getItem(APPLIED_RELEASE_VERSION_STORAGE_KEY) || '').trim();
-            if (storedRelVer && compareVersions(storedRelVer, BUNDLED_CONFIG_VERSION) > 0) {
-              setConfigVersion(storedRelVer);
-              configVersionRef.current = storedRelVer;
-            }
           }
         } catch {}
         const nativeRaw = (window as any).AndroidVpn?.getStoredConfig?.();
@@ -657,11 +696,7 @@ function NabzMainApp() {
 
   const computePendingUpdateFlags = useCallback(
     (manifest: UpdateManifest, installedCode: number) => {
-      let appliedCode = 0;
-      try {
-        appliedCode = Number(localStorage.getItem(APPLIED_RELEASE_CODE_STORAGE_KEY) || 0) || 0;
-      } catch {}
-      const effectiveCode = Math.max(installedCode, appliedCode);
+      const effectiveCode = Math.max(installedCode, BUNDLED_VERSION_CODE);
       const hasApk = Boolean(manifest && manifest.latestVersionCode > effectiveCode);
       const hasVersionBump = Boolean(
         manifest && compareVersions(manifest.configVersion, configVersionRef.current) > 0

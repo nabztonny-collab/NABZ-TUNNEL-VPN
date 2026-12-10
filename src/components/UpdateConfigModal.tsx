@@ -17,6 +17,7 @@ import {
   APPLIED_RELEASE_CODE_STORAGE_KEY,
   APPLIED_RELEASE_VERSION_STORAGE_KEY,
   OFFLINE_UPDATE_ERROR_MESSAGE,
+  PENDING_UPDATE_SUCCESS_STORAGE_KEY,
   isOfflineOrNetworkError,
 } from '../utils/updateState';
 import {
@@ -141,13 +142,10 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   };
 
   const readEffectiveReleaseState = () => {
-    let appliedCode = 0;
-    let appliedVersion = '';
-    try {
-      appliedCode = Number(localStorage.getItem(APPLIED_RELEASE_CODE_STORAGE_KEY) || 0) || 0;
-      appliedVersion = String(localStorage.getItem(APPLIED_RELEASE_VERSION_STORAGE_KEY) || '').trim();
-    } catch {}
-    return { appliedCode, appliedVersion };
+    return {
+      appliedCode: WEB_DEFAULT_VERSION_CODE,
+      appliedVersion: WEB_DEFAULT_VERSION_NAME,
+    };
   };
 
   const refreshInstalledInfo = (): InstalledAppInfo => {
@@ -155,15 +153,9 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     try {
       lastBrowserUpdate = localStorage.getItem('nabz_config_updated_at') || undefined;
     } catch {}
-    const { appliedCode, appliedVersion } = readEffectiveReleaseState();
     let next: InstalledAppInfo = {
-      versionName:
-        appliedCode >= WEB_DEFAULT_VERSION_CODE &&
-        appliedVersion &&
-        compareVersions(appliedVersion, WEB_DEFAULT_VERSION_NAME) >= 0
-          ? appliedVersion
-          : WEB_DEFAULT_VERSION_NAME,
-      versionCode: Math.max(WEB_DEFAULT_VERSION_CODE, appliedCode),
+      versionName: WEB_DEFAULT_VERSION_NAME,
+      versionCode: WEB_DEFAULT_VERSION_CODE,
       lastConfigUpdatedAt: lastBrowserUpdate,
     };
     try {
@@ -171,10 +163,12 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
         const parsed = JSON.parse(bridge.getInstalledAppVersion());
         const nativeCode = Number(parsed.versionCode || WEB_DEFAULT_VERSION_CODE);
         const nativeName = String(parsed.versionName || WEB_DEFAULT_VERSION_NAME);
-        const effCode = Math.max(nativeCode, appliedCode);
+        // The JS bundle running right now defines the true active web/OTA code level
+        const effCode = Math.max(nativeCode, WEB_DEFAULT_VERSION_CODE);
         const effName =
-          compareVersions(appliedVersion, nativeName) > 0 && effCode >= nativeCode
-            ? appliedVersion
+          WEB_DEFAULT_VERSION_CODE >= nativeCode &&
+          compareVersions(WEB_DEFAULT_VERSION_NAME, nativeName) >= 0
+            ? WEB_DEFAULT_VERSION_NAME
             : nativeName;
         next = {
           versionName: effName,
@@ -229,12 +223,12 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           throw new Error(res?.error || OFFLINE_UPDATE_ERROR_MESSAGE);
         }
         const m = res.manifest as UpdateManifest;
-        const { appliedCode, appliedVersion } = readEffectiveReleaseState();
-        const instCode = Math.max(Number(res.installedVersionCode || currentInstalled.versionCode), appliedCode);
+        const instCode = Math.max(Number(res.installedVersionCode || currentInstalled.versionCode), WEB_DEFAULT_VERSION_CODE);
         const baseName = String(res.installedVersion || currentInstalled.versionName);
         const instName =
-          compareVersions(appliedVersion, baseName) > 0 && instCode >= Number(res.installedVersionCode || 0)
-            ? appliedVersion
+          WEB_DEFAULT_VERSION_CODE >= Number(res.installedVersionCode || 0) &&
+          compareVersions(WEB_DEFAULT_VERSION_NAME, baseName) >= 0
+            ? WEB_DEFAULT_VERSION_NAME
             : baseName;
         setManifest(m);
         setInstalledInfo((prev) => ({
@@ -380,65 +374,150 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
       }
 
       let appliedVersion = manifest.latestVersion || manifest.configVersion || currentVersion;
-      let deferredPostReloadSuccess = false;
+      const targetReleaseCode = Number(manifest.latestVersionCode || currentCode);
+      const needsReleaseUpgrade = targetReleaseCode > currentCode;
 
-      // Native Android OTA installation: downloads signed web OTA bundle + verified configBundle,
-      // checks SHA-256, extracts into ota_dist/current, commits state, and reloads cleanly without
-      // triggering manual APK installer prompts.
-      if (
-        isNativeApk &&
-        (typeof bridge?.downloadAndApplyOtaUpdate === 'function' ||
-          typeof bridge?.downloadAndApplyConfig === 'function')
-      ) {
-        const useOtaMethod = typeof bridge?.downloadAndApplyOtaUpdate === 'function';
-        const prevProgress = (window as any).onOtaUpdateProgress;
-        (window as any).onOtaUpdateProgress = (stage: string) => {
-          if (stage) setUpdateStageLabel(stage);
-        };
-
-        const result = await new Promise<any>((resolve, reject) => {
-          const prev = (window as any).onConfigUpdateResult;
-          const timer = setTimeout(() => {
-            (window as any).onConfigUpdateResult = prev;
-            (window as any).onOtaUpdateProgress = prevProgress;
-            reject(new Error(OFFLINE_UPDATE_ERROR_MESSAGE));
-          }, 45000);
-          (window as any).onConfigUpdateResult = (payload: any) => {
-            clearTimeout(timer);
-            (window as any).onConfigUpdateResult = prev;
-            (window as any).onOtaUpdateProgress = prevProgress;
-            resolve(payload);
+      if (isNativeApk) {
+        if (typeof bridge?.downloadAndApplyOtaUpdate === 'function') {
+          const prevProgress = (window as any).onOtaUpdateProgress;
+          (window as any).onOtaUpdateProgress = (stage: string) => {
+            if (stage) setUpdateStageLabel(stage);
           };
-          if (useOtaMethod) {
+
+          const result = await new Promise<any>((resolve, reject) => {
+            const prev = (window as any).onConfigUpdateResult;
+            const timer = setTimeout(() => {
+              (window as any).onConfigUpdateResult = prev;
+              (window as any).onOtaUpdateProgress = prevProgress;
+              reject(new Error(OFFLINE_UPDATE_ERROR_MESSAGE));
+            }, 45000);
+            (window as any).onConfigUpdateResult = (payload: any) => {
+              clearTimeout(timer);
+              (window as any).onConfigUpdateResult = prev;
+              (window as any).onOtaUpdateProgress = prevProgress;
+              resolve(payload);
+            };
             bridge.downloadAndApplyOtaUpdate(activeOrigin);
+          });
+
+          if (!result?.ok || !result.configBundle) {
+            if (result?.offline || isOfflineOrNetworkError(result?.error)) {
+              throw new Error(OFFLINE_UPDATE_ERROR_MESSAGE);
+            }
+            throw new Error(result?.error || 'Background update failed. Please try again.');
+          }
+
+          if (needsReleaseUpgrade && !result.otaInstalled) {
+            throw new Error('New app features did not finish installing. Please try again.');
+          }
+
+          setUpdateStageLabel('Verifying installed configuration...');
+          const verified = await validateConfigBundleBrowser(result.configBundle);
+          if (!verified.ok) throw new Error(verified.error);
+
+          appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
+          try {
+            localStorage.removeItem('nabz_backup_config_v1');
+            localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
+            localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
+            localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
+          } catch {}
+          onApplyConfigBundle?.(verified.bundle);
+
+          if (result.reloading) {
+            // Keep loading state while WebView reloads into the newly extracted ota_dist/current bundle.
+            // App.tsx verifies the booted bundle version before triggering Update Success.
+            setUpdateStageLabel('Activating updated features...');
+            return;
+          }
+        } else if (needsReleaseUpgrade) {
+          // Legacy APK binary without OTA bundle support: never fake success via config-only update.
+          if (manifest.apkAvailable && manifest.apkUrl && typeof bridge?.downloadAndInstallApk === 'function') {
+            setUpdateStageLabel('Downloading signed v' + appliedVersion + ' update package...');
+            const apkTargetUrl = joinUpdateUrl(activeOrigin, manifest.apkUrl);
+            const installRes = await new Promise<any>((resolve, reject) => {
+              const prevProg = (window as any).onApkDownloadProgress;
+              const prevVer = (window as any).onApkInstallVerificationResult;
+              const prevInst = (window as any).onApkInstallResult;
+              const cleanup = () => {
+                (window as any).onApkDownloadProgress = prevProg;
+                (window as any).onApkInstallVerificationResult = prevVer;
+                (window as any).onApkInstallResult = prevInst;
+              };
+              const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error('Update package installation timed out. Please try again.'));
+              }, 120000);
+              (window as any).onApkDownloadProgress = (pct: number) => {
+                setUpdateStageLabel(`Downloading verified update (${pct}%)...`);
+              };
+              const handleResult = (res: any) => {
+                if (res?.pendingUserAction) {
+                  setUpdateStageLabel('Confirm installation to finish updating...');
+                  return;
+                }
+                clearTimeout(timer);
+                cleanup();
+                resolve(res);
+              };
+              (window as any).onApkInstallVerificationResult = handleResult;
+              (window as any).onApkInstallResult = (res: any) => {
+                if (res && res.ok === false) {
+                  clearTimeout(timer);
+                  cleanup();
+                  reject(new Error(res.error || 'Package installation failed.'));
+                }
+              };
+              bridge.downloadAndInstallApk(
+                apkTargetUrl,
+                manifest.apkSha256 || '',
+                manifest.signingCertSha256 || ''
+              );
+            });
+
+            if (!installRes?.verified || Number(installRes.installedVersionCode || 0) < targetReleaseCode) {
+              throw new Error(
+                installRes?.cancelled
+                  ? 'Update was cancelled before installation completed.'
+                  : installRes?.error || 'App package upgrade has not finished installing yet.'
+              );
+            }
           } else {
+            throw new Error(
+              `This APK build does not support background code upgrades yet. Install the v${appliedVersion} APK first.`
+            );
+          }
+        } else if (typeof bridge?.downloadAndApplyConfig === 'function') {
+          const result = await new Promise<any>((resolve, reject) => {
+            const prev = (window as any).onConfigUpdateResult;
+            const timer = setTimeout(() => {
+              (window as any).onConfigUpdateResult = prev;
+              reject(new Error(OFFLINE_UPDATE_ERROR_MESSAGE));
+            }, 25000);
+            (window as any).onConfigUpdateResult = (payload: any) => {
+              clearTimeout(timer);
+              (window as any).onConfigUpdateResult = prev;
+              resolve(payload);
+            };
             bridge.downloadAndApplyConfig(activeOrigin);
+          });
+          if (!result?.ok || !result.configBundle) {
+            throw new Error(result?.error || 'Configuration update failed.');
           }
-        });
-
-        if (!result?.ok || !result.configBundle) {
-          if (result?.offline || isOfflineOrNetworkError(result?.error)) {
-            throw new Error(OFFLINE_UPDATE_ERROR_MESSAGE);
-          }
-          throw new Error(result?.error || 'Background update failed. Please try again.');
+          const verified = await validateConfigBundleBrowser(result.configBundle);
+          if (!verified.ok) throw new Error(verified.error);
+          try {
+            localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
+            localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
+            localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
+          } catch {}
+          onApplyConfigBundle?.(verified.bundle);
+        } else {
+          throw new Error('Native updater bridge unavailable.');
         }
-
-        setUpdateStageLabel('Verifying installed configuration...');
-        const verified = await validateConfigBundleBrowser(result.configBundle);
-        if (!verified.ok) throw new Error(verified.error);
-
-        appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
-        try {
-          localStorage.removeItem('nabz_backup_config_v1');
-          localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
-          localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
-          localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
-        } catch {}
-        onApplyConfigBundle?.(verified.bundle);
-        deferredPostReloadSuccess = Boolean(result.reloading);
       } else {
-        // Web / PWA real background update: verify configBundle SHA-256, download & verify ota-web.zip bytes
-        // if published, and trigger service worker update before declaring Update Success.
+        // Web / PWA: verify OTA archive & configBundle, purge old service worker caches,
+        // and reload BEFORE declaring Update Success when a new app release is available.
         if (manifest.otaAvailable && manifest.otaUrl) {
           setUpdateStageLabel('Downloading & verifying web OTA bundle...');
           const otaTarget = `${manifest.otaUrl}${manifest.otaUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
@@ -472,15 +551,46 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           onApplyConfigBundle?.(verified.bundle);
         }
 
+        if (typeof window !== 'undefined' && 'caches' in window) {
+          try {
+            const keys = await window.caches.keys();
+            await Promise.all(keys.map((k) => window.caches.delete(k)));
+          } catch {}
+        }
+
         if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
           try {
             const regs = await navigator.serviceWorker.getRegistrations();
-            await Promise.all(regs.map((reg) => reg.update().catch(() => {})));
+            for (const reg of regs) {
+              await reg.update().catch(() => {});
+              if (reg.waiting) {
+                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
+            }
           } catch {}
+        }
+
+        if (needsReleaseUpgrade) {
+          setUpdateStageLabel('Activating updated app features...');
+          try {
+            localStorage.setItem(
+              PENDING_UPDATE_SUCCESS_STORAGE_KEY,
+              JSON.stringify({
+                message: 'Update Success',
+                targetCode: targetReleaseCode,
+                targetVersion: appliedVersion,
+              })
+            );
+          } catch {}
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set('v', String(targetReleaseCode));
+          nextUrl.searchParams.set('t', String(Date.now()));
+          window.location.replace(nextUrl.toString());
+          return;
         }
       }
 
-      const nextReleaseCode = Math.max(currentCode, Number(manifest.latestVersionCode || currentCode));
+      const nextReleaseCode = Math.max(currentCode, targetReleaseCode);
       try {
         localStorage.setItem(APPLIED_RELEASE_CODE_STORAGE_KEY, String(nextReleaseCode));
         localStorage.setItem(APPLIED_RELEASE_VERSION_STORAGE_KEY, appliedVersion);
@@ -498,13 +608,6 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
       }));
       onUpdateSuccess(appliedVersion);
       onManifestUpdated?.(manifest, nextReleaseCode, appliedVersion);
-
-      if (deferredPostReloadSuccess) {
-        // WebView is about to finish reloading from ota_dist/current and App.tsx
-        // will display "Update Success" right after the newly installed app boots.
-        setUpdateStageLabel('Finalizing installed update...');
-        return;
-      }
 
       refreshInstalledInfo();
       setFeedback({

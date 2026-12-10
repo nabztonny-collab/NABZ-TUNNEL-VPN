@@ -33,6 +33,7 @@ import { hasConfigBundleContentChanged } from '../src/utils/configValidation';
 import {
   OFFLINE_UPDATE_ERROR_MESSAGE,
   buildWelcomeVersionKey,
+  evaluateCompletedUpgradePopup,
   getUpdateReleaseKey,
   isOfflineOrNetworkError,
   shouldShowUpdateBanner,
@@ -337,6 +338,30 @@ describe('Security, SSRF & Network Utilities', () => {
       }),
       true
     );
+
+    const staleVerdict = evaluateCompletedUpgradePopup(
+      { message: 'Update Success', targetCode: 190087, targetVersion: '10.0.25' },
+      190086,
+      true
+    );
+    assert.equal(staleVerdict.shouldShowPopup, false);
+    assert.equal(staleVerdict.staleOrUnverified, true);
+
+    const unverifiedOtaVerdict = evaluateCompletedUpgradePopup(
+      { message: 'Update Success', targetCode: 190087, targetVersion: '10.0.25' },
+      190087,
+      false
+    );
+    assert.equal(unverifiedOtaVerdict.shouldShowPopup, false);
+    assert.equal(unverifiedOtaVerdict.staleOrUnverified, true);
+
+    const completedVerdict = evaluateCompletedUpgradePopup(
+      { message: 'Update Success', targetCode: 190087, targetVersion: '10.0.25' },
+      190087,
+      true
+    );
+    assert.equal(completedVerdict.shouldShowPopup, true);
+    assert.equal(completedVerdict.message, 'Update Success');
   });
 });
 

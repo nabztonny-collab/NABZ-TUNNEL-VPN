@@ -2147,15 +2147,14 @@ class MainActivity : Activity() {
                 val binaryName = info.versionName ?: "10.0.25"
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
-                var appliedReleaseCode = prefs.getLong("applied_release_code", 0L)
-                var appliedReleaseVer = prefs.getString("applied_release_version", "") ?: ""
-                if (appliedReleaseCode > 0L && appliedReleaseCode < binaryCode) {
+                val activeOtaDir = getActiveOtaDir()
+                val otaInstalledCode = if (activeOtaDir != null) prefs.getLong("ota_installed_code", 0L) else 0L
+                val otaInstalledVer = if (activeOtaDir != null) (prefs.getString("ota_installed_version", "") ?: "") else ""
+                if (prefs.contains("applied_release_code") && prefs.getLong("applied_release_code", 0L) > maxOf(binaryCode, otaInstalledCode)) {
                     prefs.edit()
                         .remove("applied_release_code")
                         .remove("applied_release_version")
                         .apply()
-                    appliedReleaseCode = 0L
-                    appliedReleaseVer = ""
                 }
                 if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.25") < 0)) {
                     prefs.edit()
@@ -2168,12 +2167,12 @@ class MainActivity : Activity() {
                 } else if (prefs.contains("backup_config_json")) {
                     prefs.edit().remove("backup_config_json").apply()
                 }
-                val effectiveCode = maxOf(binaryCode, appliedReleaseCode)
-                val effectiveName = if (appliedReleaseCode >= binaryCode &&
-                    appliedReleaseVer.isNotEmpty() &&
-                    compareVersionsKotlin(appliedReleaseVer, binaryName) >= 0
+                val effectiveCode = maxOf(binaryCode, otaInstalledCode)
+                val effectiveName = if (otaInstalledCode >= binaryCode &&
+                    otaInstalledVer.isNotEmpty() &&
+                    compareVersionsKotlin(otaInstalledVer, binaryName) >= 0
                 ) {
-                    appliedReleaseVer
+                    otaInstalledVer
                 } else {
                     binaryName
                 }
@@ -2186,6 +2185,7 @@ class MainActivity : Activity() {
                     put("versionName", effectiveName)
                     put("versionCode", effectiveCode)
                     put("packageVersionCode", binaryCode)
+                    put("otaInstalledCode", otaInstalledCode)
                     put("packageName", packageName)
                     put("minSdk", 26)
                     put("androidSdk", Build.VERSION.SDK_INT)
@@ -2209,10 +2209,33 @@ class MainActivity : Activity() {
         fun consumePendingUpdateSuccess(): String {
             val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
             val msg = prefs.getString("pending_update_success_message", "") ?: ""
-            if (msg.isNotEmpty()) {
-                prefs.edit().remove("pending_update_success_message").commit()
-            }
-            return msg
+            if (msg.isEmpty()) return ""
+            val targetCode = prefs.getLong("pending_update_target_code", 0L)
+            val targetVer = prefs.getString("pending_update_target_version", "") ?: ""
+            prefs.edit()
+                .remove("pending_update_success_message")
+                .remove("pending_update_target_code")
+                .remove("pending_update_target_version")
+                .commit()
+            var otaVerified = true
+            try {
+                val info = packageManager.getPackageInfo(packageName, 0)
+                val binaryCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
+                    @Suppress("DEPRECATION")
+                    info.versionCode.toLong()
+                }
+                val otaCode = if (getActiveOtaDir() != null) prefs.getLong("ota_installed_code", 0L) else 0L
+                val activeCode = maxOf(binaryCode, otaCode)
+                if (targetCode > 0L && activeCode < targetCode) {
+                    otaVerified = false
+                }
+            } catch (_: Exception) {}
+            return JSONObject().apply {
+                put("message", msg)
+                put("targetCode", targetCode)
+                put("targetVersion", targetVer)
+                put("otaVerified", otaVerified)
+            }.toString()
         }
 
         @JavascriptInterface
@@ -2368,14 +2391,15 @@ class MainActivity : Activity() {
                     }
                     val binaryName = pkgInfo.versionName ?: "10.0.25"
                     val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                    val appliedReleaseCode = prefs.getLong("applied_release_code", 0L)
-                    val appliedReleaseVer = prefs.getString("applied_release_version", "") ?: ""
-                    val effectiveCode = maxOf(binaryCode, appliedReleaseCode)
-                    val effectiveName = if (appliedReleaseCode >= binaryCode &&
-                        appliedReleaseVer.isNotEmpty() &&
-                        compareVersionsKotlin(appliedReleaseVer, binaryName) >= 0
+                    val activeOtaDir = getActiveOtaDir()
+                    val otaInstalledCode = if (activeOtaDir != null) prefs.getLong("ota_installed_code", 0L) else 0L
+                    val otaInstalledVer = if (activeOtaDir != null) (prefs.getString("ota_installed_version", "") ?: "") else ""
+                    val effectiveCode = maxOf(binaryCode, otaInstalledCode)
+                    val effectiveName = if (otaInstalledCode >= binaryCode &&
+                        otaInstalledVer.isNotEmpty() &&
+                        compareVersionsKotlin(otaInstalledVer, binaryName) >= 0
                     ) {
-                        appliedReleaseVer
+                        otaInstalledVer
                     } else {
                         binaryName
                     }
@@ -2635,14 +2659,23 @@ class MainActivity : Activity() {
                     val otaAvailable = manifest.optBoolean("otaAvailable", false)
                     val otaUrl = manifest.optString("otaUrl", "").trim()
                     val otaSha256 = manifest.optString("otaSha256", "").trim().lowercase(Locale.US)
-                    val currentOtaCode = prefs.getLong("ota_installed_code", 0L)
+                    val activeOtaDirNow = getActiveOtaDir()
+                    val currentOtaCode = if (activeOtaDirNow != null) prefs.getLong("ota_installed_code", 0L) else 0L
+                    val currentOtaSha = if (activeOtaDirNow != null) (prefs.getString("ota_installed_sha256", "") ?: "").trim().lowercase(Locale.US) else ""
+                    val requiresOtaInstall = releaseCode > binaryCode || currentOtaCode < releaseCode
+                    val hasNewOtaHash = otaAvailable && otaUrl.isNotEmpty() && Regex("^[a-f0-9]{64}$").matches(otaSha256) &&
+                        (currentOtaSha.isEmpty() || otaSha256 != currentOtaSha)
                     var otaInstalled = false
 
-                    if (otaAvailable && otaUrl.isNotEmpty() && Regex("^[a-f0-9]{64}$").matches(otaSha256) &&
-                        (releaseCode > binaryCode || currentOtaCode < releaseCode)
-                    ) {
+                    if (requiresOtaInstall || (hasNewOtaHash && currentOtaCode > 0L)) {
+                        if (!otaAvailable || otaUrl.isEmpty() || !Regex("^[a-f0-9]{64}$").matches(otaSha256)) {
+                            throw IllegalStateException("App feature update bundle (OTA) is missing or unverified.")
+                        }
                         evalJs("window.onOtaUpdateProgress && window.onOtaUpdateProgress('Downloading & verifying background update...');")
                         downloadVerifyAndExtractOtaZip(originUrl, otaUrl, otaSha256)
+                        if (getActiveOtaDir() == null) {
+                            throw IllegalStateException("Extracted update bundle could not be verified.")
+                        }
                         otaInstalled = true
                     }
 
@@ -2657,13 +2690,20 @@ class MainActivity : Activity() {
                     editor.putString("active_config_version", bundle.optString("version", "10.0.25"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
                     editor.putString("active_config_content_sha256", appliedContentSha)
-                    editor.putLong("applied_release_code", releaseCode)
-                    editor.putString("applied_release_version", releaseVersion)
                     editor.putString("last_config_updated_at", updatedAt)
                     editor.putString("last_apk_updated_at", updatedAt)
                     if (otaInstalled) {
                         editor.putLong("ota_installed_code", releaseCode)
+                        editor.putString("ota_installed_version", releaseVersion)
+                        editor.putString("ota_installed_sha256", otaSha256)
+                        editor.putLong("applied_release_code", releaseCode)
+                        editor.putString("applied_release_version", releaseVersion)
                         editor.putString("pending_update_success_message", "Update Success")
+                        editor.putLong("pending_update_target_code", releaseCode)
+                        editor.putString("pending_update_target_version", releaseVersion)
+                    } else if (releaseCode <= binaryCode) {
+                        editor.putLong("applied_release_code", releaseCode)
+                        editor.putString("applied_release_version", releaseVersion)
                     }
                     editor.commit()
                     cancelUpdateNotification()
@@ -2686,7 +2726,7 @@ class MainActivity : Activity() {
                             try {
                                 if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
                                     webView.clearCache(true)
-                                    webView.loadUrl("https://$VIRTUAL_HOST/index.html")
+                                    webView.loadUrl("https://$VIRTUAL_HOST/index.html?ota=${releaseCode}_${System.currentTimeMillis()}")
                                 }
                             } catch (e: Exception) {
                                 Log.w(TAG, "OTA WebView reload failed: ${e.message}")
@@ -2752,8 +2792,6 @@ class MainActivity : Activity() {
                     editor.putString("active_config_version", bundle.optString("version", "10.0.25"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
                     editor.putString("active_config_content_sha256", appliedContentSha)
-                    editor.putLong("applied_release_code", releaseCode)
-                    editor.putString("applied_release_version", releaseVersion)
                     editor.putString("last_config_updated_at", updatedAt)
                     editor.putString("last_apk_updated_at", updatedAt)
                     editor.commit()

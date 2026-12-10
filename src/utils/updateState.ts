@@ -5,8 +5,35 @@ export const DISMISSED_UPDATE_KEY_STORAGE_KEY = 'nabz_dismissed_update_key_v1';
 export const APPLIED_BUNDLE_SHA_STORAGE_KEY = 'nabz_applied_bundle_sha256_v1';
 export const APPLIED_RELEASE_CODE_STORAGE_KEY = 'nabz_applied_release_code_v1';
 export const APPLIED_RELEASE_VERSION_STORAGE_KEY = 'nabz_applied_release_version_v1';
+export const PENDING_UPDATE_SUCCESS_STORAGE_KEY = 'nabz_pending_update_success_v1';
 export const OFFLINE_UPDATE_ERROR_MESSAGE =
   'Failed to check for updates. Make sure you have internet connection.';
+
+export interface PendingUpdateSuccessRecord {
+  message: string;
+  targetCode: number;
+  targetVersion: string;
+}
+
+export function evaluateCompletedUpgradePopup(
+  pending: PendingUpdateSuccessRecord | null | undefined,
+  runningVersionCode: number,
+  otaVerified = true
+): { shouldShowPopup: boolean; message: string; staleOrUnverified: boolean } {
+  if (!pending || !pending.message) {
+    return { shouldShowPopup: false, message: '', staleOrUnverified: false };
+  }
+  const targetCode = Number(pending.targetCode) || 0;
+  const currentCode = Number(runningVersionCode) || 0;
+  if (!otaVerified || (targetCode > 0 && currentCode < targetCode)) {
+    return { shouldShowPopup: false, message: '', staleOrUnverified: true };
+  }
+  return {
+    shouldShowPopup: true,
+    message: pending.message.trim() || 'Update Success',
+    staleOrUnverified: false,
+  };
+}
 
 export function isOfflineOrNetworkError(errOrMessage: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
