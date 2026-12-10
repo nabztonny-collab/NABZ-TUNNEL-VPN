@@ -7,9 +7,10 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { VPNServer } from '../types/vpn';
+import type { AppTheme, VPNServer } from '../types/vpn';
 import { OperatorIcon } from './OperatorIcon';
 import { getEffectiveUpdateOrigin, isNativeAndroidRuntime } from '../utils/updateOrigin';
+import { getThemePalette } from '../utils/theme';
 
 interface ServerModalProps {
   isOpen: boolean;
@@ -22,6 +23,7 @@ interface ServerModalProps {
   onTogglePinServer?: (id: string) => void;
   onRemoveCustomServer?: (id: string) => void;
   isLocked?: boolean;
+  theme?: AppTheme;
 }
 
 export const ServerModal: React.FC<ServerModalProps> = ({
@@ -33,7 +35,9 @@ export const ServerModal: React.FC<ServerModalProps> = ({
   onSelectServer,
   onRemoveCustomServer,
   isLocked = false,
+  theme = 'magenta',
 }) => {
+  const palette = getThemePalette(theme);
   const [probingBest, setProbingBest] = useState(false);
   const [livePings, setLivePings] = useState<Record<string, number>>({});
 
@@ -125,15 +129,15 @@ export const ServerModal: React.FC<ServerModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[85vh] flex flex-col rounded-xl bg-white text-slate-900 shadow-2xl overflow-hidden"
+        className={`w-full max-w-md max-h-[85vh] flex flex-col rounded-xl border shadow-2xl overflow-hidden ${palette.modalSurface}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+        <div className={`px-4 py-3 ${palette.modalHeaderGradient} text-white flex items-center justify-between gap-2 shrink-0`}>
           <div className="min-w-0">
-            <h2 className="text-sm font-black text-slate-900 tracking-tight truncate">
+            <h2 className="text-sm font-black tracking-tight truncate">
               Select Server
             </h2>
-            <p className="text-[11px] font-semibold text-slate-500 truncate">
+            <p className="text-[11px] font-semibold text-white/80 truncate">
               Encrypted DNS Shields &amp; Verified Servers
             </p>
           </div>
@@ -141,7 +145,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Server List"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition cursor-pointer shrink-0"
+            className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 transition cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -154,7 +158,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 p-2">
+        <div className={`flex-1 overflow-y-auto divide-y ${palette.isDark ? 'divide-purple-900/50' : 'divide-slate-100'} p-2`}>
           {unifiedServers.map((srv) => {
             const isSelected = srv.id === selectedServer.id;
             const ping = livePings[srv.id] ?? srv.latencyMs;
@@ -170,11 +174,11 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                 className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 rounded-lg transition ${
                   isLocked
                     ? isSelected
-                      ? 'bg-emerald-50/70'
+                      ? palette.isDark ? 'bg-emerald-950/60' : 'bg-emerald-50/70'
                       : 'opacity-50'
                     : isSelected
-                    ? 'bg-pink-50/70'
-                    : 'hover:bg-slate-50'
+                    ? palette.cardSelectedBg
+                    : palette.isDark ? 'hover:bg-purple-950/50' : 'hover:bg-slate-50'
                 }`}
               >
                 <button
@@ -196,10 +200,10 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                     sizeClass="w-10 h-10"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="font-extrabold text-[14px] text-slate-900 truncate flex items-center gap-1.5">
+                    <div className={`font-extrabold text-[14px] ${palette.cardTitle} truncate flex items-center gap-1.5`}>
                       <span className="truncate">{srv.name}</span>
                       {srv.adBlockEnabled && (
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                       )}
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
@@ -211,7 +215,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                         {roleLabel}
                       </span>
                     </div>
-                    <div className="text-xs font-semibold text-[#ab1d96] leading-snug mt-0.5 truncate">
+                    <div className={`text-xs font-semibold ${palette.accentText} leading-snug mt-0.5 truncate`}>
                       {srv.subtitle || 'Encrypted DNS Resolver'}
                     </div>
                   </div>
@@ -219,7 +223,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
 
                 <div className="flex items-center gap-2 shrink-0">
                   {typeof ping === 'number' && ping > 0 && (
-                    <span className="text-[11px] font-mono font-bold text-emerald-700">
+                    <span className={`text-[11px] font-mono font-bold ${palette.isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>
                       {ping}ms
                     </span>
                   )}
@@ -234,7 +238,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                     </button>
                   )}
                   {isSelected ? (
-                    <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <Check className="w-4 h-4 text-emerald-500 shrink-0" />
                   ) : isLocked ? (
                     <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   ) : null}
@@ -244,17 +248,17 @@ export const ServerModal: React.FC<ServerModalProps> = ({
           })}
         </div>
 
-        <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+        <div className={`px-3.5 py-2 border-t ${palette.modalDivider} ${palette.modalSubBg} flex items-center justify-between gap-2`}>
           <button
             type="button"
             onClick={handleProbeAll}
             disabled={probingBest}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-[#ab1d96] px-2 py-1 rounded cursor-pointer disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 text-xs font-bold ${palette.cardBody} hover:opacity-80 px-2 py-1 rounded cursor-pointer disabled:opacity-50`}
           >
             <RotateCw className={`w-3.5 h-3.5 ${probingBest ? 'animate-spin' : ''}`} />
             <span>{probingBest ? 'Checking Ping...' : 'Check Ping'}</span>
           </button>
-          <span className="text-[11px] font-semibold text-slate-500">
+          <span className={`text-[11px] font-semibold ${palette.cardMuted}`}>
             {availableCount} Active Endpoints
           </span>
         </div>

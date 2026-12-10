@@ -1,18 +1,23 @@
 import React, { useState } from 'react';
 import { Globe, RotateCw, CheckCircle2, Lock, Zap } from 'lucide-react';
+import type { AppTheme } from '../types/vpn';
+import { getThemePalette } from '../utils/theme';
 
 interface TunnelProxyBrowserProps {
   isConnected: boolean;
   activeNodeIp: string;
   activeNodeName: string;
   sessionId?: string | null;
+  theme?: AppTheme;
 }
 
 export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
   isConnected,
   activeNodeName,
   sessionId = null,
+  theme = 'magenta',
 }) => {
+  const palette = getThemePalette(theme);
   const [urlInput, setUrlInput] = useState('https://icanhazip.com');
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<{
@@ -95,9 +100,9 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
   };
 
   return (
-    <div className="w-full rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 text-slate-900 dark:text-white">
-      <div className="flex items-center gap-2.5 pb-3 border-b border-slate-200 dark:border-slate-700">
-        <div className="w-8 h-8 rounded-xl bg-pink-600/15 text-pink-600 dark:text-pink-400 border border-pink-500/30 flex items-center justify-center">
+    <div className={`w-full rounded-2xl border p-4 ${palette.cardBg} ${palette.cardBorder} ${palette.cardTitle}`}>
+      <div className={`flex items-center gap-2.5 pb-3 border-b ${palette.modalDivider}`}>
+        <div className={`w-8 h-8 rounded-xl ${palette.iconTileBg} ${palette.iconAccentText} border ${palette.cardBorder} flex items-center justify-center`}>
           <Lock className="w-4 h-4" />
         </div>
         <div>
@@ -106,33 +111,33 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
             <span
               className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
                 isConnected
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                  ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-700 border-amber-500/30'
               }`}
             >
               {isConnected ? 'Tunnel Active' : 'Direct Check'}
             </span>
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">Test public HTTPS connectivity &amp; latency (SSRF-protected)</p>
+          <p className={`text-[11px] ${palette.cardMuted}`}>Test public HTTPS connectivity &amp; latency (SSRF-protected)</p>
         </div>
       </div>
 
       <div className="mt-3 flex gap-2">
         <div className="flex-1 relative flex items-center">
-          <Globe className="w-4 h-4 absolute left-3 text-slate-400" />
+          <Globe className={`w-4 h-4 absolute left-3 ${palette.cardMuted}`} />
           <input
             type="text"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleTestProxy()}
             placeholder="https://icanhazip.com"
-            className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-pink-500 font-mono"
+            className={`w-full pl-9 pr-3 py-2 text-xs rounded-xl border ${palette.isDark ? 'bg-[#12071b] text-white' : 'bg-white text-slate-900'} ${palette.cardBorder} placeholder-slate-400 focus:outline-none focus:ring-2 ${palette.inputFocusRing} font-mono`}
           />
         </div>
         <button
           onClick={() => handleTestProxy()}
           disabled={isLoading}
-          className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-700 text-white text-xs font-bold transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
+          className={`px-4 py-2 rounded-xl ${palette.primaryButtonSolid} text-white text-xs font-bold transition flex items-center gap-1.5 active:scale-95 disabled:opacity-50 cursor-pointer shrink-0`}
         >
           {isLoading ? <RotateCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
           <span>{isLoading ? 'Probing...' : 'Fetch'}</span>
@@ -147,7 +152,7 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
               setUrlInput(t.url);
               handleTestProxy(t.url);
             }}
-            className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition cursor-pointer"
+            className={`text-[11px] font-medium px-2.5 py-1 rounded-lg border transition cursor-pointer ${palette.isDark ? 'bg-[#12071b] hover:bg-[#1e0d2e] text-purple-100' : 'bg-white hover:bg-slate-100 text-slate-700'} ${palette.cardBorder}`}
           >
             {t.label}
           </button>
@@ -155,31 +160,31 @@ export const TunnelProxyBrowser: React.FC<TunnelProxyBrowserProps> = ({
       </div>
 
       {error && (
-        <div className="mt-3 p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200 text-xs">
+        <div className={`mt-3 p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 ${palette.isDark ? 'text-rose-200' : 'text-rose-700'} text-xs`}>
           <p className="font-bold">Fetch Error</p>
           <p className="mt-0.5">{error}</p>
         </div>
       )}
 
       {result && (
-        <div className="mt-3 p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-          <div className="flex items-center justify-between text-xs font-mono border-b border-slate-200 dark:border-slate-800 pb-2">
-            <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-bold">
+        <div className={`mt-3 p-3 rounded-xl border space-y-2 text-xs ${palette.isDark ? 'bg-[#12071b]' : 'bg-white'} ${palette.cardBorder}`}>
+          <div className={`flex items-center justify-between text-xs font-mono border-b pb-2 ${palette.modalDivider}`}>
+            <span className={`flex items-center gap-1.5 font-bold ${palette.isDark ? 'text-emerald-400' : 'text-emerald-600'}`}>
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>HTTP {result.status} OK</span>
             </span>
-            <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-              RTT: <strong className="text-slate-900 dark:text-white">{result.responseTimeMs} ms</strong>
+            <span className={`${palette.cardMuted} tabular-nums`}>
+              RTT: <strong className={palette.cardTitle}>{result.responseTimeMs} ms</strong>
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+          <div className={`grid grid-cols-2 gap-2 text-[11px] ${palette.cardBody}`}>
             <div>
-              <span className="text-slate-500 block">Proxied By</span>
-              <span className="font-mono text-pink-600 dark:text-pink-300 font-semibold">{result.proxiedBy}</span>
+              <span className={`${palette.cardMuted} block`}>Proxied By</span>
+              <span className={`font-mono font-semibold ${palette.accentText}`}>{result.proxiedBy}</span>
             </div>
             <div>
-              <span className="text-slate-500 block">Target / Exit</span>
-              <span className="font-mono text-emerald-600 dark:text-emerald-300 font-semibold truncate block">{result.exitIp}</span>
+              <span className={`${palette.cardMuted} block`}>Target / Exit</span>
+              <span className={`font-mono font-semibold truncate block ${palette.isDark ? 'text-emerald-300' : 'text-emerald-600'}`}>{result.exitIp}</span>
             </div>
           </div>
           <pre className="p-2.5 rounded-lg bg-slate-950 font-mono text-[11px] text-slate-200 max-h-36 overflow-y-auto overflow-x-auto border border-slate-800">

@@ -137,6 +137,10 @@ export interface UpdateManifest {
   apkUrl: string;
   apkSizeBytes: number;
   apkSha256: string | null;
+  otaAvailable?: boolean;
+  otaUrl?: string;
+  otaSizeBytes?: number;
+  otaSha256?: string | null;
   signingCertSha256: string | null;
   onlineNodes: number;
   totalNodes: number;

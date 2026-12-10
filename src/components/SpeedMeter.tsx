@@ -22,8 +22,11 @@ const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> =
 }) => {
   const uid = useId().replace(/:/g, '');
   const maskId = `nabz-cloud-${direction}-${uid}`;
-  const isInverted = direction === 'up';
-  const arrowD = 'M14.5 11.2v5.4h-2.1l3.6 3.7 3.6-3.7h-2.1v-5.4h-3z';
+  const isUpload = direction === 'up';
+  // Download points straight down (↓); Upload points straight up (↑) vis-a-vis Download
+  const arrowD = isUpload
+    ? 'M14.5 19.6v-5.6h-2.3l3.8-4.0 3.8 4.0h-2.3v5.6h-3z'
+    : 'M14.5 10.0v5.6h-2.3l3.8 4.0 3.8-4.0h-2.3v-5.6h-3z';
 
   return (
     <svg
@@ -35,9 +38,9 @@ const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> =
         <linearGradient
           id={`${maskId}-grad`}
           x1="0"
-          y1={isInverted ? '1' : '0'}
+          y1="0"
           x2="0"
-          y2={isInverted ? '0' : '1'}
+          y2="1"
         >
           <stop offset="0%" stopColor="#ffffff" />
           <stop offset="72%" stopColor="#f1f5f9" />
@@ -45,24 +48,12 @@ const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> =
         </linearGradient>
         <mask id={maskId}>
           <rect x="0" y="0" width="32" height="24" fill="white" />
-          <g transform={isInverted ? 'rotate(180 16 12)' : undefined}>
-            <g className={active ? (isInverted ? 'animate-arrow-up' : 'animate-arrow-down') : ''}>
-              {active && (
-                <animateTransform
-                  attributeName="transform"
-                  type="translate"
-                  values="0 -2.2; 0 2.5; 0 -2.2"
-                  dur="0.95s"
-                  repeatCount="indefinite"
-                />
-              )}
-              <path d={arrowD} fill="black" />
-            </g>
+          <g className={active ? (isUpload ? 'animate-arrow-up' : 'animate-arrow-down') : ''}>
+            <path d={arrowD} fill="black" />
           </g>
         </mask>
       </defs>
       <path
-        transform={isInverted ? 'rotate(180 16 12)' : undefined}
         d="M9.5 21.5h13.8c3.1 0 5.7-2.4 5.7-5.5 0-2.7-1.9-4.9-4.5-5.4-.7-4-4.2-7.1-8.5-7.1-3.8 0-7 2.4-8.1 5.9-.3-.1-.7-.1-1-.1-3.1 0-5.6 2.5-5.6 5.6 0 3.4 2.8 6.6 8.2 6.6z"
         fill={`url(#${maskId}-grad)`}
         mask={`url(#${maskId})`}

@@ -38,6 +38,7 @@ import {
   shouldShowUpdateBanner,
   shouldShowWelcomePopup,
 } from '../src/utils/updateState';
+import { getThemePalette } from '../src/utils/theme';
 import { createNabzApp } from '../server';
 
 describe('Security, SSRF & Network Utilities', () => {
@@ -282,13 +283,24 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(xcprivacyXml.includes('NSPrivacyAccessedAPICategoryUserDefaults'), true);
     assert.equal(xcprivacyXml.includes('NSPrivacyTracking'), true);
     const complianceJson = JSON.parse(fs.readFileSync(storeCompliancePath, 'utf8'));
-    assert.equal(complianceJson.versionName, '10.0.23');
-    assert.equal(complianceJson.versionCode, 190085);
+    assert.equal(complianceJson.versionName, '10.0.24');
+    assert.equal(complianceJson.versionCode, 190086);
 
-    const welcomeKey23 = buildWelcomeVersionKey(190085, '10.0.23');
-    assert.equal(shouldShowWelcomePopup('', welcomeKey23), true);
-    assert.equal(shouldShowWelcomePopup(welcomeKey23, welcomeKey23), false);
-    assert.equal(shouldShowWelcomePopup(welcomeKey23, buildWelcomeVersionKey(190086, '10.0.24')), true);
+    const pMagenta = getThemePalette('magenta');
+    const pDark = getThemePalette('dark');
+    const pGreen = getThemePalette('green');
+    const pBlue = getThemePalette('blue');
+    assert.equal(pDark.isDark, true);
+    assert.equal(pMagenta.isDark, false);
+    assert.equal(pGreen.isDark, false);
+    assert.equal(pBlue.isDark, false);
+    assert.equal(new Set([pMagenta.accentHex, pDark.accentHex, pGreen.accentHex, pBlue.accentHex]).size, 4);
+    assert.equal(pBlue.accentHex, '#2014ba');
+
+    const welcomeKey24 = buildWelcomeVersionKey(190086, '10.0.24');
+    assert.equal(shouldShowWelcomePopup('', welcomeKey24), true);
+    assert.equal(shouldShowWelcomePopup(welcomeKey24, welcomeKey24), false);
+    assert.equal(shouldShowWelcomePopup(welcomeKey24, buildWelcomeVersionKey(190087, '10.0.25')), true);
 
     const bundle23 = buildVerifiedConfigBundle('10.0.23', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
     assert.equal(hasConfigBundleContentChanged(bundle23, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
@@ -419,17 +431,29 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const gwData = await gwRes.json();
     assert.equal(gwData.gateways.length, 0);
 
-    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.23 / 190085 with CORS header and valid configBundle
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.24 / 190086 with CORS header, OTA bundle metadata, and valid configBundle
     const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '10.0.23');
-    assert.equal(manifest.latestVersionCode, 190085);
+    assert.equal(manifest.latestVersion, '10.0.24');
+    assert.equal(manifest.latestVersionCode, 190086);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
+    assert.equal(manifest.otaUrl, '/updates/ota-web.zip');
+    assert.equal(manifest.otaAvailable, true);
+    assert.match(String(manifest.otaSha256 || ''), /^[a-f0-9]{64}$/);
     assert.equal(typeof manifest.mandatory, 'boolean');
     assert.ok(Array.isArray(manifest.releaseNotes) && manifest.releaseNotes.length >= 3);
     assert.equal(validateConfigBundle(manifest.configBundle).ok, true);
+
+    const otaRes = await fetch(`${baseUrl}/updates/ota-web.zip`);
+    assert.equal(otaRes.status, 200);
+    assert.equal(otaRes.headers.get('access-control-allow-origin'), '*');
+    const otaBytes = new Uint8Array(await otaRes.arrayBuffer());
+    assert.ok(otaBytes.length > 1000);
+    // ZIP magic bytes 'PK'
+    assert.equal(otaBytes[0], 0x50);
+    assert.equal(otaBytes[1], 0x4b);
 
     const legacyManifestRes = await fetch(`${baseUrl}/api/updates/manifest`);
     assert.equal(legacyManifestRes.status, 200);

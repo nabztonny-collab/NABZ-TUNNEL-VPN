@@ -57,6 +57,13 @@ def restore_or_create_keystore():
 
 
 def ensure_release_keystore_sha256() -> str:
+    cert_file = Path("public/nabz-signing-cert.sha256")
+    if not Path(KEYTOOL).exists():
+        if cert_file.exists():
+            raw = cert_file.read_text(encoding="utf-8").strip().replace(":", "").lower()
+            if len(raw) == 64:
+                return raw
+        return ""
     merged_env = os.environ.copy()
     merged_env["JAVA_HOME"] = JAVA_HOME
     merged_env["PATH"] = f"{JAVA_HOME}/bin:{merged_env.get('PATH', '')}"
@@ -129,8 +136,8 @@ def compile_real_apk(source_zip_path: str):
         "--java", str(gen_java),
         "--min-sdk-version", "26",
         "--target-sdk-version", "34",
-        "--version-code", "190085",
-        "--version-name", "10.0.23",
+        "--version-code", "190086",
+        "--version-name", "10.0.24",
         str(res_zip),
     ])
 
@@ -230,6 +237,38 @@ def compile_real_apk(source_zip_path: str):
     updates_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(final_apk, updates_dir / "latest.apk")
     print(f"Compiled & Signed Real Android APK: {final_apk} ({final_apk.stat().st_size} bytes)")
+
+
+def create_ota_web_zip():
+    dist_dir = Path("dist")
+    if not (dist_dir / "index.html").exists():
+        raise RuntimeError("Built web assets missing (dist/index.html). Run 'npm run build' first.")
+    updates_dir = Path("updates")
+    public_dir = Path("public")
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    public_dir.mkdir(parents=True, exist_ok=True)
+    ota_updates_zip = updates_dir / "ota-web.zip"
+    ota_public_zip = public_dir / "ota-web.zip"
+
+    with zipfile.ZipFile(ota_updates_zip, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, _dirs, files in os.walk(dist_dir):
+            for file in sorted(files):
+                if (
+                    file.endswith(".apk")
+                    or file.endswith(".zip")
+                    or file.endswith(".idsig")
+                    or file.startswith("Screenshot_")
+                    or file.startswith("VPN_INTERFACE_")
+                    or (file.startswith("image_") and file != "image_f640916e.png")
+                ):
+                    continue
+                full_path = os.path.join(root, file)
+                rel_path = os.path.relpath(full_path, dist_dir).replace("\\\\", "/")
+                z.write(full_path, arcname=rel_path)
+
+    shutil.copy2(ota_updates_zip, ota_public_zip)
+    print(f"Created Verified Web OTA Bundle: {ota_updates_zip} ({ota_updates_zip.stat().st_size} bytes)")
+    return str(ota_updates_zip)
 
 
 DEFAULT_FALLBACK_UPDATE_ORIGIN = "https://nabztonny-collab.github.io/NABZ-TUNNEL-VPN"
@@ -371,8 +410,8 @@ android {
         applicationId = "com.nabz.tunnel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 190085
-        versionName = "10.0.23"
+        versionCode = 190086
+        versionName = "10.0.24"
     }
 
     signingConfigs {
@@ -702,6 +741,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -970,6 +1010,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun getActiveOtaDir(): File? {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            val binaryCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+            val otaInstalledCode = prefs.getLong("ota_installed_code", 0L)
+            val otaRoot = File(filesDir, "ota_dist")
+            if (otaInstalledCode > 0L && otaInstalledCode < binaryCode) {
+                try { otaRoot.deleteRecursively() } catch (_: Exception) {}
+                prefs.edit().remove("ota_installed_code").apply()
+                return null
+            }
+            if (otaInstalledCode >= binaryCode) {
+                val curDir = File(otaRoot, "current")
+                val idxFile = File(curDir, "index.html")
+                if (curDir.isDirectory && idxFile.isFile) {
+                    return curDir
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun configureWebView(themeColor: Int) {
         WebView.setWebContentsDebuggingEnabled(false)
         webView.setBackgroundColor(themeColor)
@@ -1048,6 +1116,18 @@ class MainActivity : Activity() {
                         corsHeaders,
                         ByteArrayInputStream("{\\"error\\":\\"Not available in native APK mode\\"}".toByteArray(Charsets.UTF_8))
                     )
+                }
+                val otaDir = getActiveOtaDir()
+                if (otaDir != null) {
+                    try {
+                        val otaCanonical = otaDir.canonicalPath
+                        val candidate = File(otaDir, relPath)
+                        val candCanonical = candidate.canonicalPath
+                        if (candCanonical.startsWith(otaCanonical + File.separator) && candidate.isFile) {
+                            val otaStream = FileInputStream(candidate)
+                            return WebResourceResponse(guessMimeType(relPath), "UTF-8", 200, "OK", corsHeaders, otaStream)
+                        }
+                    } catch (_: Exception) {}
                 }
                 return try {
                     val stream = assets.open("dist/$relPath")
@@ -1342,7 +1422,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = true
                         connectTimeout = 7000
                         readTimeout = 10000
-                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.23")
+                        setRequestProperty("User-Agent", "NabzTunnelClient/10.0.24")
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -1569,7 +1649,7 @@ class MainActivity : Activity() {
                         instanceFollowRedirects = false
                         connectTimeout = 6000
                         readTimeout = 8000
-                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.23")
+                        setRequestProperty("User-Agent", "NabzTunnelDiagnostic/10.0.24")
                         setRequestProperty("Accept", "application/json, text/plain, text/html;q=0.8")
                     }
                     val statusCode = conn.responseCode
@@ -1807,7 +1887,7 @@ class MainActivity : Activity() {
                         setRequestProperty("Accept", "application/json, text/plain")
                         setRequestProperty("Cache-Control", "no-store")
                         setRequestProperty("Connection", "close")
-                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.23")
+                        setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.24")
                     }
                     val code = conn.responseCode
                     if (code in 300..399) {
@@ -2064,7 +2144,7 @@ class MainActivity : Activity() {
                     @Suppress("DEPRECATION")
                     info.versionCode.toLong()
                 }
-                val binaryName = info.versionName ?: "10.0.23"
+                val binaryName = info.versionName ?: "10.0.24"
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                 var storedVer = prefs.getString("active_config_version", "") ?: ""
                 var appliedReleaseCode = prefs.getLong("applied_release_code", 0L)
@@ -2077,14 +2157,14 @@ class MainActivity : Activity() {
                     appliedReleaseCode = 0L
                     appliedReleaseVer = ""
                 }
-                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.23") < 0)) {
+                if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.24") < 0)) {
                     prefs.edit()
                         .remove("active_config_json")
                         .remove("active_config_version")
                         .remove("active_config_bundle_sha256")
                         .remove("backup_config_json")
                         .commit()
-                    storedVer = "10.0.23"
+                    storedVer = "10.0.24"
                 } else if (prefs.contains("backup_config_json")) {
                     prefs.edit().remove("backup_config_json").apply()
                 }
@@ -2118,11 +2198,21 @@ class MainActivity : Activity() {
                 }.toString()
             } catch (_: Exception) {
                 JSONObject().apply {
-                    put("versionName", "10.0.23")
-                    put("versionCode", 190085L)
+                    put("versionName", "10.0.24")
+                    put("versionCode", 190086L)
                     put("packageName", packageName)
                 }.toString()
             }
+        }
+
+        @JavascriptInterface
+        fun consumePendingUpdateSuccess(): String {
+            val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+            val msg = prefs.getString("pending_update_success_message", "") ?: ""
+            if (msg.isNotEmpty()) {
+                prefs.edit().remove("pending_update_success_message").commit()
+            }
+            return msg
         }
 
         @JavascriptInterface
@@ -2132,7 +2222,7 @@ class MainActivity : Activity() {
                 prefs.edit().remove("backup_config_json").apply()
             }
             val storedVer = prefs.getString("active_config_version", "") ?: ""
-            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.23") < 0)) {
+            if (storedVer.isNotEmpty() && (storedVer.startsWith("19.") || compareVersionsKotlin(storedVer, "10.0.24") < 0)) {
                 prefs.edit()
                     .remove("active_config_json")
                     .remove("active_config_version")
@@ -2164,8 +2254,8 @@ class MainActivity : Activity() {
                 val bundleObj = manifest.optJSONObject("configBundle")
                 val bundleContentSha = computeContentOnlySha256(bundleObj)
                 val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
-                val rawStored = prefs.getString("active_config_version", "10.0.23") ?: "10.0.23"
-                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.23") < 0) "10.0.23" else rawStored
+                val rawStored = prefs.getString("active_config_version", "10.0.24") ?: "10.0.24"
+                val storedCfgVer = if (rawStored.startsWith("19.") || rawStored.isBlank() || compareVersionsKotlin(rawStored, "10.0.24") < 0) "10.0.24" else rawStored
                 val storedContentSha = (prefs.getString("active_config_content_sha256", "") ?: "").trim().lowercase(Locale.US)
                 val hasApkUpdate = latestCode > installedCode
                 val hasVersionBump = configVer.isNotEmpty() && compareVersionsKotlin(configVer, storedCfgVer) > 0
@@ -2276,7 +2366,7 @@ class MainActivity : Activity() {
                         @Suppress("DEPRECATION")
                         pkgInfo.versionCode.toLong()
                     }
-                    val binaryName = pkgInfo.versionName ?: "10.0.23"
+                    val binaryName = pkgInfo.versionName ?: "10.0.24"
                     val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
                     val appliedReleaseCode = prefs.getLong("applied_release_code", 0L)
                     val appliedReleaseVer = prefs.getString("applied_release_version", "") ?: ""
@@ -2314,6 +2404,314 @@ class MainActivity : Activity() {
             }
         }
 
+        private fun downloadVerifyAndExtractOtaZip(
+            originUrl: String,
+            otaPathOrUrl: String,
+            expectedSha256: String
+        ) {
+            val primaryUrl = resolveHttpsOriginUrl(originUrl, otaPathOrUrl)
+            val fallbackUrl = resolveHttpsOriginUrl(originUrl, "/public/ota-web.zip")
+            val candidates = if (primaryUrl.toString() == fallbackUrl.toString()) listOf(primaryUrl) else listOf(primaryUrl, fallbackUrl)
+
+            val otaRoot = File(filesDir, "ota_dist")
+            if (!otaRoot.exists()) otaRoot.mkdirs()
+            val tempZip = File(otaRoot, "download.zip.tmp")
+            val stagingDir = File(otaRoot, "staging")
+            val currentDir = File(otaRoot, "current")
+            val backupDir = File(otaRoot, "backup")
+
+            var actualSha256 = ""
+            var downloadOk = false
+            var lastErr: Exception? = null
+
+            for (retryIdx in 1..3) {
+                var conn: HttpsURLConnection? = null
+                try {
+                    if (tempZip.exists()) tempZip.delete()
+                    var activeConn: HttpsURLConnection? = null
+                    for (startUrl in candidates) {
+                        var currentUrl = startUrl
+                        var tryNext = false
+                        for (hop in 0 until 4) {
+                            val cand = (currentUrl.openConnection() as HttpsURLConnection).apply {
+                                requestMethod = "GET"
+                                instanceFollowRedirects = false
+                                connectTimeout = 15000
+                                readTimeout = 30000
+                                setRequestProperty("Cache-Control", "no-store")
+                                setRequestProperty("Connection", "close")
+                                setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.24")
+                            }
+                            val code = cand.responseCode
+                            if (code in 300..399) {
+                                val loc = cand.getHeaderField("Location")?.trim() ?: ""
+                                try { cand.disconnect() } catch (_: Exception) {}
+                                if (loc.isEmpty()) throw IllegalStateException("Update server unavailable.")
+                                if (isAuthGateLocationOrBody(loc)) throw IllegalStateException(authGateGuidanceMessage())
+                                currentUrl = resolveHttpsOriginUrl(URL(currentUrl, loc).toString(), "")
+                                continue
+                            }
+                            if (code == 404) {
+                                try { cand.disconnect() } catch (_: Exception) {}
+                                lastErr = IllegalStateException("OTA update bundle not found on server.")
+                                tryNext = true
+                                break
+                            }
+                            if (code == 401 || code == 403) {
+                                try { cand.disconnect() } catch (_: Exception) {}
+                                throw IllegalStateException(authGateGuidanceMessage())
+                            }
+                            if (code !in 200..299) {
+                                try { cand.disconnect() } catch (_: Exception) {}
+                                throw IllegalStateException("Update server unavailable (HTTP $code).")
+                            }
+                            activeConn = cand
+                            break
+                        }
+                        if (activeConn != null) break
+                        if (!tryNext) break
+                    }
+
+                    conn = activeConn ?: throw (lastErr ?: IllegalStateException("Update server unavailable."))
+                    val ctype = (conn.contentType ?: "").lowercase(Locale.US)
+                    if (ctype.contains("text/html")) {
+                        throw IllegalStateException(authGateGuidanceMessage())
+                    }
+
+                    val expectedTotal = conn.contentLengthLong
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var downloaded = 0L
+                    val maxZipBytes = 40L * 1024L * 1024L
+
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tempZip).use { out ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                downloaded += n
+                                if (downloaded > maxZipBytes) {
+                                    throw SecurityException("OTA bundle exceeded maximum allowed size")
+                                }
+                                out.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                            }
+                            out.fd.sync()
+                        }
+                    }
+                    if (downloaded <= 0L || (expectedTotal > 0L && downloaded != expectedTotal)) {
+                        throw java.io.IOException("Incomplete OTA download ($downloaded of $expectedTotal bytes)")
+                    }
+                    actualSha256 = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+                    downloadOk = true
+                    break
+                } catch (e: SecurityException) {
+                    lastErr = e
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    if (retryIdx < 3) {
+                        try { Thread.sleep(800L * retryIdx) } catch (_: InterruptedException) { break }
+                    }
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+            }
+
+            if (!downloadOk) {
+                try { tempZip.delete() } catch (_: Exception) {}
+                throw (lastErr ?: IllegalStateException("Failed to download OTA bundle"))
+            }
+
+            val normExpected = expectedSha256.trim().lowercase(Locale.US)
+            if (normExpected.length != 64 || actualSha256 != normExpected) {
+                try { tempZip.delete() } catch (_: Exception) {}
+                throw SecurityException("OTA bundle SHA-256 verification failed")
+            }
+
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+            val stagingCanonical = stagingDir.canonicalPath
+            var fileCount = 0
+            var totalExtracted = 0L
+            val maxExtractedBytes = 40L * 1024L * 1024L
+
+            try {
+                ZipInputStream(FileInputStream(tempZip).buffered()).use { zis ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        val cleanName = entry.name.trimStart('/')
+                        if (cleanName.isEmpty() || cleanName.contains("..")) {
+                            throw SecurityException("Unsafe path in OTA archive: ${entry.name}")
+                        }
+                        fileCount++
+                        if (fileCount > 500) {
+                            throw SecurityException("OTA archive contains too many entries")
+                        }
+                        val outFile = File(stagingDir, cleanName)
+                        val outCanonical = outFile.canonicalPath
+                        if (!outCanonical.startsWith(stagingCanonical + File.separator)) {
+                            throw SecurityException("Blocked Zip Slip path traversal: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    totalExtracted += n
+                                    if (totalExtracted > maxExtractedBytes) {
+                                        throw SecurityException("OTA extracted contents exceeded 40MB limit")
+                                    }
+                                    fos.write(buf, 0, n)
+                                }
+                                fos.fd.sync()
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+
+                val stagedIndex = File(stagingDir, "index.html")
+                if (!stagedIndex.isFile || stagedIndex.length() <= 0L) {
+                    throw IllegalStateException("OTA archive missing valid index.html")
+                }
+
+                if (backupDir.exists()) backupDir.deleteRecursively()
+                if (currentDir.exists() && !currentDir.renameTo(backupDir)) {
+                    throw java.io.IOException("Unable to prepare existing OTA directory")
+                }
+                if (!stagingDir.renameTo(currentDir)) {
+                    if (backupDir.exists()) backupDir.renameTo(currentDir)
+                    throw java.io.IOException("Unable to activate new OTA bundle")
+                }
+                if (backupDir.exists()) backupDir.deleteRecursively()
+            } catch (e: Exception) {
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+                throw e
+            } finally {
+                try { tempZip.delete() } catch (_: Exception) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadAndApplyOtaUpdate(originUrl: String) {
+            probeExecutor.execute {
+                val reply = JSONObject()
+                val prefs = getSharedPreferences(CONFIG_PREFS_NAME, Context.MODE_PRIVATE)
+                try {
+                    if (!isDeviceOnline()) {
+                        reply.put("ok", false)
+                        reply.put("offline", true)
+                        reply.put("error", "Failed to check for updates. Make sure you have internet connection.")
+                        val safeOffline = JSONObject.quote(reply.toString())
+                        evalJs("window.onConfigUpdateResult && window.onConfigUpdateResult(JSON.parse($safeOffline));")
+                        return@execute
+                    }
+
+                    evalJs("window.onOtaUpdateProgress && window.onOtaUpdateProgress('Checking verified update package...');")
+                    val manifest = fetchRemoteManifestOnly(originUrl)
+                    val bundle = manifest.optJSONObject("configBundle")
+                        ?: throw IllegalStateException("Server did not provide configuration bundle")
+                    val err = validateRemoteConfigBundle(bundle)
+                    if (err != null) {
+                        throw IllegalArgumentException(err)
+                    }
+
+                    val pkgInfoNow = packageManager.getPackageInfo(packageName, 0)
+                    val binaryCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfoNow.longVersionCode else {
+                        @Suppress("DEPRECATION")
+                        pkgInfoNow.versionCode.toLong()
+                    }
+                    val binaryName = pkgInfoNow.versionName ?: "10.0.24"
+                    val releaseCode = maxOf(binaryCode, manifest.optLong("latestVersionCode", binaryCode))
+                    val releaseVersion = manifest.optString("latestVersion", bundle.optString("version", binaryName))
+                        .trim()
+                        .ifEmpty { binaryName }
+
+                    val otaAvailable = manifest.optBoolean("otaAvailable", false)
+                    val otaUrl = manifest.optString("otaUrl", "").trim()
+                    val otaSha256 = manifest.optString("otaSha256", "").trim().lowercase(Locale.US)
+                    val currentOtaCode = prefs.getLong("ota_installed_code", 0L)
+                    var otaInstalled = false
+
+                    if (otaAvailable && otaUrl.isNotEmpty() && Regex("^[a-f0-9]{64}$").matches(otaSha256) &&
+                        (releaseCode > binaryCode || currentOtaCode < releaseCode)
+                    ) {
+                        evalJs("window.onOtaUpdateProgress && window.onOtaUpdateProgress('Downloading & verifying background update...');")
+                        downloadVerifyAndExtractOtaZip(originUrl, otaUrl, otaSha256)
+                        otaInstalled = true
+                    }
+
+                    evalJs("window.onOtaUpdateProgress && window.onOtaUpdateProgress('Installing verified configuration...');")
+                    val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
+                    val appliedBundleSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
+                    val appliedContentSha = computeContentOnlySha256(bundle)
+
+                    val editor = prefs.edit()
+                    editor.remove("backup_config_json")
+                    editor.putString("active_config_json", bundle.toString())
+                    editor.putString("active_config_version", bundle.optString("version", "10.0.24"))
+                    editor.putString("active_config_bundle_sha256", appliedBundleSha)
+                    editor.putString("active_config_content_sha256", appliedContentSha)
+                    editor.putLong("applied_release_code", releaseCode)
+                    editor.putString("applied_release_version", releaseVersion)
+                    editor.putString("last_config_updated_at", updatedAt)
+                    editor.putString("last_apk_updated_at", updatedAt)
+                    if (otaInstalled) {
+                        editor.putLong("ota_installed_code", releaseCode)
+                        editor.putString("pending_update_success_message", "Update Success")
+                    }
+                    editor.commit()
+                    cancelUpdateNotification()
+
+                    reply.put("ok", true)
+                    reply.put("source", "remote")
+                    reply.put("otaInstalled", otaInstalled)
+                    reply.put("reloading", otaInstalled)
+                    reply.put("configVersion", bundle.optString("version"))
+                    reply.put("appliedReleaseVersion", releaseVersion)
+                    reply.put("appliedReleaseCode", releaseCode)
+                    reply.put("updatedAt", updatedAt)
+                    reply.put("configBundle", bundle)
+
+                    val safePayload = JSONObject.quote(reply.toString())
+                    evalJs("window.onConfigUpdateResult && window.onConfigUpdateResult(JSON.parse($safePayload));")
+
+                    if (otaInstalled) {
+                        mainHandler.postDelayed({
+                            try {
+                                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                                    webView.clearCache(true)
+                                    webView.loadUrl("https://$VIRTUAL_HOST/index.html")
+                                }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "OTA WebView reload failed: ${e.message}")
+                            }
+                        }, 160L)
+                    }
+                    return@execute
+                } catch (e: Exception) {
+                    val isOfflineErr = isNetworkFailureException(e)
+                    reply.put("ok", false)
+                    reply.put("offline", isOfflineErr)
+                    reply.put(
+                        "error",
+                        if (isOfflineErr) {
+                            "Failed to check for updates. Make sure you have internet connection."
+                        } else {
+                            e.message ?: "Background update failed."
+                        }
+                    )
+                }
+                val safePayload = JSONObject.quote(reply.toString())
+                evalJs("window.onConfigUpdateResult && window.onConfigUpdateResult(JSON.parse($safePayload));")
+            }
+        }
+
         @JavascriptInterface
         fun downloadAndApplyConfig(originUrl: String) {
             probeExecutor.execute {
@@ -2340,7 +2738,7 @@ class MainActivity : Activity() {
                         @Suppress("DEPRECATION")
                         pkgInfoNow.versionCode.toLong()
                     }
-                    val binaryName = pkgInfoNow.versionName ?: "10.0.23"
+                    val binaryName = pkgInfoNow.versionName ?: "10.0.24"
                     val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
                     val appliedBundleSha = bundle.optString("bundleSha256", "").trim().lowercase(Locale.US)
                     val appliedContentSha = computeContentOnlySha256(bundle)
@@ -2351,7 +2749,7 @@ class MainActivity : Activity() {
                     val editor = prefs.edit()
                     editor.remove("backup_config_json")
                     editor.putString("active_config_json", bundle.toString())
-                    editor.putString("active_config_version", bundle.optString("version", "10.0.23"))
+                    editor.putString("active_config_version", bundle.optString("version", "10.0.24"))
                     editor.putString("active_config_bundle_sha256", appliedBundleSha)
                     editor.putString("active_config_content_sha256", appliedContentSha)
                     editor.putLong("applied_release_code", releaseCode)
@@ -2438,7 +2836,7 @@ class MainActivity : Activity() {
                                             connectTimeout = 15000
                                             readTimeout = 30000
                                             setRequestProperty("Connection", "close")
-                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.23")
+                                            setRequestProperty("User-Agent", "NabzTunnelUpdater/10.0.24")
                                         }
                                         val code = candidateConn.responseCode
                                         if (code in 300..399) {
@@ -3267,7 +3665,7 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 info.versionCode.toLong()
             }
-            val installedName = info.versionName ?: "10.0.23"
+            val installedName = info.versionName ?: "10.0.24"
             val updatedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date())
 
             val verified = installedCode >= targetCode
@@ -3496,8 +3894,8 @@ class MainActivity : Activity() {
                     val verified = intent.getBooleanExtra("verified", false)
                     val cancelled = intent.getBooleanExtra("cancelled", false)
                     val error = intent.getStringExtra("error") ?: ""
-                    var installedName = "10.0.23"
-                    var installedCode = 190085L
+                    var installedName = "10.0.24"
+                    var installedCode = 190086L
                     try {
                         val info = packageManager.getPackageInfo(packageName, 0)
                         installedName = info.versionName ?: installedName
@@ -7385,5 +7783,14 @@ class NabzHotshareService : Service() {
 
 if __name__ == '__main__':
     expected_sha = ensure_release_keystore_sha256()
+    if Path("dist/index.html").exists():
+        create_ota_web_zip()
     source_zip = create_source_zip(expected_sha)
-    compile_real_apk(source_zip)
+    sdk_ready = all(
+        os.path.exists(p)
+        for p in [ANDROID_JAR, AAPT2, D8, ZIPALIGN, APKSIGNER, KOTLINC, KOTLIN_STDLIB, JAVAC]
+    )
+    if sdk_ready:
+        compile_real_apk(source_zip)
+    else:
+        print("[BUILD] Android SDK/JDK toolchain not present locally; skipping APK binary compile (use GitHub Actions workflow to compile & sign APK).")

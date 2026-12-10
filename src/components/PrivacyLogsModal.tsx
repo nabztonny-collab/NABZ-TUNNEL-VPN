@@ -17,8 +17,9 @@ import {
   AlertCircle,
   AlertTriangle,
 } from 'lucide-react';
-import type { ConnectionLog, SecurityIndicator, VPNServer } from '../types/vpn';
+import type { AppTheme, ConnectionLog, SecurityIndicator, VPNServer } from '../types/vpn';
 import { TunnelProxyBrowser } from './TunnelProxyBrowser';
+import { getThemePalette } from '../utils/theme';
 
 interface PrivacyLogsModalProps {
   isOpen: boolean;
@@ -37,6 +38,7 @@ interface PrivacyLogsModalProps {
   onToggleAutoReconnect: (v: boolean) => void;
   onToggleKillSwitch: (v: boolean) => void;
   onToggleZeroLogMode: (v: boolean) => void;
+  theme?: AppTheme;
 }
 
 type PrivacyView = 'overview' | 'policy' | 'audit' | 'logs' | 'proxy';
@@ -58,7 +60,9 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
   onToggleAutoReconnect,
   onToggleKillSwitch,
   onToggleZeroLogMode,
+  theme = 'magenta',
 }) => {
+  const palette = getThemePalette(theme);
   const [activeView, setActiveView] = useState<PrivacyView>('overview');
   const [menuOpen, setMenuOpen] = useState(false);
   const [auditing, setAuditing] = useState(false);
@@ -303,10 +307,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
   const isFullyProtected = isFullGatewayActive && killSwitchEnabled && serverAuthVerified;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-center bg-[#031643]">
-      <div className="w-full max-w-md h-full flex flex-col bg-gradient-to-b from-[#f5f8ff] via-[#eef4fe] to-[#e6effd] text-[#0c1b3f] shadow-2xl relative overflow-hidden">
-        {/* Top Navy App Bar */}
-        <header className="bg-gradient-to-r from-[#031643] via-[#06205d] to-[#031643] text-white px-3.5 py-3 flex items-center justify-between shrink-0 shadow-md relative z-20">
+    <div className={`fixed inset-0 z-50 flex justify-center ${palette.backdropBg}`}>
+      <div className={`w-full max-w-md h-full flex flex-col ${palette.pageBgGradient} shadow-2xl relative overflow-hidden`}>
+        {/* Theme-Matched Top App Bar */}
+        <header className={`${palette.headerGradient} text-white px-3.5 py-3 flex items-center justify-between shrink-0 shadow-md relative z-20`}>
           <button
             type="button"
             onClick={handleBack}
@@ -317,19 +321,19 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           </button>
 
           <div className="flex items-center gap-2">
-            {/* Blue Lightning Shield Icon */}
+            {/* Theme-Matched Lightning Shield Icon */}
             <svg viewBox="0 0 36 40" className="w-7 h-7 shrink-0 drop-shadow-sm" aria-hidden="true">
               <defs>
-                <linearGradient id="nabzHdrShield" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#38bdf8" />
-                  <stop offset="55%" stopColor="#0284c7" />
-                  <stop offset="100%" stopColor="#1e3a8a" />
+                <linearGradient id={`nabzHdrShield-${theme}`} x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor={palette.accentLightHex} />
+                  <stop offset="55%" stopColor={palette.accentHex} />
+                  <stop offset="100%" stopColor={palette.accentDarkHex} />
                 </linearGradient>
               </defs>
               <path
                 d="M18 2L4 7.5v10.2c0 9.1 5.9 17.3 14 20.3 8.1-3 14-11.2 14-20.3V7.5L18 2z"
-                fill="url(#nabzHdrShield)"
-                stroke="#93c5fd"
+                fill={`url(#nabzHdrShield-${theme})`}
+                stroke={palette.accentLightHex}
                 strokeWidth="1.5"
               />
               <path
@@ -339,7 +343,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
             </svg>
             <div className="text-[17px] font-black tracking-wide leading-none">
               <span className="text-white">NABZ </span>
-              <span className="text-[#1a9cff]">TUNNEL VPN</span>
+              <span className={palette.headerSubtleText}>TUNNEL VPN</span>
             </div>
           </div>
 
@@ -354,7 +358,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
             </button>
 
             {menuOpen && (
-              <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white text-slate-900 shadow-xl border border-slate-200 py-1.5 z-50 text-xs font-semibold">
+              <div className={`absolute right-0 mt-1.5 w-52 rounded-xl ${palette.cardBg} ${palette.cardTitle} shadow-xl border ${palette.cardBorder} py-1.5 z-50 text-xs font-semibold`}>
                 {[
                   { id: 'overview', label: 'Privacy & Security Home', icon: ShieldCheck },
                   { id: 'audit', label: 'Live TLS & Leak Audit', icon: RefreshCw },
@@ -373,7 +377,9 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                         setMenuOpen(false);
                       }}
                       className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left transition cursor-pointer ${
-                        active ? 'bg-blue-50 text-[#0b5ed7]' : 'hover:bg-slate-50 text-slate-700'
+                        active
+                          ? `${palette.cardSelectedBg} ${palette.accentText}`
+                          : palette.isDark ? 'hover:bg-purple-950/60 text-purple-100' : 'hover:bg-slate-50 text-slate-700'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
@@ -395,20 +401,20 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
             <>
               {/* Hero Header Row */}
               <div className="flex items-center gap-3.5 px-1">
-                {/* 3D Blue Shield with Padlock SVG */}
+                {/* 3D Theme-Matched Shield with Padlock SVG */}
                 <svg viewBox="15 4 80 88" className="w-20 h-22 shrink-0 drop-shadow-md" aria-hidden="true">
                   <defs>
-                    <linearGradient id="heroShieldGrad" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stopColor="#38bdf8" />
-                      <stop offset="45%" stopColor="#0276f2" />
-                      <stop offset="100%" stopColor="#072f85" />
+                    <linearGradient id={`heroShieldGrad-${theme}`} x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor={palette.accentLightHex} />
+                      <stop offset="45%" stopColor={palette.accentHex} />
+                      <stop offset="100%" stopColor={palette.accentDarkHex} />
                     </linearGradient>
                   </defs>
                   {/* Shield base */}
                   <path
                     d="M55 8L21 20v23c0 20.5 14.4 38.6 34 45 19.6-6.4 34-24.5 34-45V20L55 8z"
-                    fill="url(#heroShieldGrad)"
-                    stroke="#60a5fa"
+                    fill={`url(#heroShieldGrad-${theme})`}
+                    stroke={palette.accentLightHex}
                     strokeWidth="2.5"
                   />
                   <path
@@ -426,15 +432,15 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                   />
                   {/* Padlock body */}
                   <rect x="38" y="42" width="34" height="25" rx="5.5" fill="#ffffff" />
-                  <circle cx="55" cy="52.5" r="3.4" fill="#073187" />
-                  <path d="M53.3 54.5h3.4l0.9 6.5h-5.2l0.9-6.5z" fill="#073187" />
+                  <circle cx="55" cy="52.5" r="3.4" fill={palette.accentDarkHex} />
+                  <path d="M53.3 54.5h3.4l0.9 6.5h-5.2l0.9-6.5z" fill={palette.accentDarkHex} />
                 </svg>
 
                 <div className="min-w-0">
-                  <h1 className="text-[22px] sm:text-[24px] font-black tracking-tight text-[#0d1b3e] leading-tight">
+                  <h1 className={`text-[22px] sm:text-[24px] font-black tracking-tight ${palette.cardTitle} leading-tight`}>
                     Privacy &amp; Security
                   </h1>
-                  <p className="text-sm font-medium text-[#3b4a66] mt-0.5 leading-snug">
+                  <p className={`text-sm font-medium ${palette.cardMuted} mt-0.5 leading-snug`}>
                     Your privacy is our priority.
                   </p>
                 </div>
@@ -505,16 +511,16 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveView('audit')}
-                  className="rounded-2xl bg-white border border-[#dbe5f6] shadow-xs p-3 flex items-center gap-2.5 text-left hover:border-blue-300 active:scale-[0.99] transition cursor-pointer"
+                  className={`rounded-2xl ${palette.cardBg} border ${palette.cardBorder} ${palette.cardHoverBorder} shadow-xs p-3 flex items-center gap-2.5 text-left active:scale-[0.99] transition cursor-pointer`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
-                    <Lock className="w-7 h-7 text-[#0466e5] fill-[#0466e5]/15 stroke-[2.2]" />
+                  <div className={`w-10 h-10 rounded-xl ${palette.iconTileBg} flex items-center justify-center shrink-0`}>
+                    <Lock className={`w-7 h-7 ${palette.iconAccentText} stroke-[2.2]`} />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-extrabold text-[#0d1b3e] leading-tight truncate">
+                    <div className={`text-[12.5px] font-extrabold ${palette.cardTitle} leading-tight truncate`}>
                       TLS Encryption
                     </div>
-                    <div className="text-[11px] font-bold text-[#0568e6] mt-0.5 truncate">
+                    <div className={`text-[11px] font-bold ${palette.accentText} mt-0.5 truncate`}>
                       {isConnected && serverAuthVerified
                         ? `${auditMeta?.tlsProtocol || 'TLS 1.3'} Active`
                         : isConnected
@@ -548,13 +554,13 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveView('audit')}
-                  className="rounded-2xl bg-white border border-[#dbe5f6] shadow-xs p-3 flex items-center gap-2.5 text-left hover:border-blue-300 active:scale-[0.99] transition cursor-pointer"
+                  className={`rounded-2xl ${palette.cardBg} border ${palette.cardBorder} ${palette.cardHoverBorder} shadow-xs p-3 flex items-center gap-2.5 text-left active:scale-[0.99] transition cursor-pointer`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
+                  <div className={`w-10 h-10 rounded-xl ${palette.iconTileBg} flex items-center justify-center shrink-0`}>
                     <svg viewBox="0 0 36 40" className="w-8 h-8" aria-hidden="true">
                       <path
                         d="M18 2L5 7v10c0 8.5 5.4 16.3 13 19.3 7.6-3 13-10.8 13-19.3V7L18 2z"
-                        fill="#0568e6"
+                        fill={palette.accentHex}
                       />
                       <circle cx="18" cy="18.5" r="7.2" fill="none" stroke="#ffffff" strokeWidth="1.6" />
                       <ellipse cx="18" cy="18.5" rx="3.4" ry="7.2" fill="none" stroke="#ffffff" strokeWidth="1.4" />
@@ -562,10 +568,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                     </svg>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-extrabold text-[#0d1b3e] leading-tight truncate">
+                    <div className={`text-[12.5px] font-extrabold ${palette.cardTitle} leading-tight truncate`}>
                       DNS Protection
                     </div>
-                    <div className="text-[11px] font-bold text-[#0568e6] mt-0.5 truncate">
+                    <div className={`text-[11px] font-bold ${palette.accentText} mt-0.5 truncate`}>
                       {isConnected ? 'DoH / DoT Active' : 'Not Active'}
                     </div>
                     <div
@@ -595,16 +601,16 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveView('audit')}
-                  className="rounded-2xl bg-white border border-[#dbe5f6] shadow-xs p-3 flex items-center gap-2.5 text-left hover:border-blue-300 active:scale-[0.99] transition cursor-pointer"
+                  className={`rounded-2xl ${palette.cardBg} border ${palette.cardBorder} ${palette.cardHoverBorder} shadow-xs p-3 flex items-center gap-2.5 text-left active:scale-[0.99] transition cursor-pointer`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
-                    <MapPin className="w-7 h-7 text-[#0568e6] fill-[#0568e6]/15 stroke-[2.2]" />
+                  <div className={`w-10 h-10 rounded-xl ${palette.iconTileBg} flex items-center justify-center shrink-0`}>
+                    <MapPin className={`w-7 h-7 ${palette.iconAccentText} stroke-[2.2]`} />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-extrabold text-[#0d1b3e] leading-tight truncate">
+                    <div className={`text-[12.5px] font-extrabold ${palette.cardTitle} leading-tight truncate`}>
                       IP Masking
                     </div>
-                    <div className="text-[11px] font-semibold text-[#1e293b] mt-0.5 truncate">
+                    <div className={`text-[11px] font-semibold ${palette.cardBody} mt-0.5 truncate`}>
                       {isFullGatewayActive
                         ? `Gateway (${selectedServer.country})`
                         : 'Direct ISP IP'}
@@ -648,13 +654,13 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleKillSwitch(!killSwitchEnabled)}
-                  className="rounded-2xl bg-white border border-[#dbe5f6] shadow-xs p-3 flex items-center gap-2.5 text-left hover:border-blue-300 active:scale-[0.99] transition cursor-pointer"
+                  className={`rounded-2xl ${palette.cardBg} border ${palette.cardBorder} ${palette.cardHoverBorder} shadow-xs p-3 flex items-center gap-2.5 text-left active:scale-[0.99] transition cursor-pointer`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center shrink-0">
+                  <div className={`w-10 h-10 rounded-xl ${palette.iconTileBg} flex items-center justify-center shrink-0`}>
                     <svg viewBox="0 0 36 40" className="w-8 h-8" aria-hidden="true">
                       <path
                         d="M18 2L5 7v10c0 8.5 5.4 16.3 13 19.3 7.6-3 13-10.8 13-19.3V7L18 2z"
-                        fill="#0568e6"
+                        fill={palette.accentHex}
                       />
                       <path
                         d="M19.8 10L13 20h4.7l-1.5 7.5 6.8-10h-4.7l1.5-7.5z"
@@ -663,10 +669,10 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                     </svg>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-extrabold text-[#0d1b3e] leading-tight truncate">
+                    <div className={`text-[12.5px] font-extrabold ${palette.cardTitle} leading-tight truncate`}>
                       Kill Switch
                     </div>
-                    <div className="text-[11px] font-semibold text-[#1e293b] mt-0.5 truncate">
+                    <div className={`text-[11px] font-semibold ${palette.cardBody} mt-0.5 truncate`}>
                       {killSwitchEnabled ? 'Enabled' : 'Disabled'}
                     </div>
                     <div
@@ -691,20 +697,20 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
               <div
                 className={`rounded-2xl border px-3.5 py-3 flex items-center gap-3 shadow-xs ${
                   isConnected
-                    ? 'bg-[#e5f0fd] border-[#c0d8f8]'
+                    ? palette.infoBoxBg
                     : 'bg-amber-50 border-amber-300'
                 }`}
               >
                 <div
                   className={`w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 shadow-xs ${
-                    isConnected ? 'bg-[#0568e6]' : 'bg-amber-600'
+                    isConnected ? palette.primaryBadgeBg : 'bg-amber-600'
                   }`}
                 >
                   <Info className="w-5 h-5 stroke-[2.5]" />
                 </div>
                 <p
                   className={`text-[12.5px] font-medium leading-snug ${
-                    isConnected ? 'text-[#1b2c4e]' : 'text-amber-950'
+                    isConnected ? palette.infoBoxText : 'text-amber-950'
                   }`}
                 >
                   {isFullGatewayActive
@@ -719,22 +725,22 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveView('policy')}
-                className="w-full rounded-2xl bg-white border border-[#dbe5f6] hover:border-blue-300 shadow-xs px-3.5 py-3 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+                className={`w-full rounded-2xl ${palette.cardBg} border ${palette.cardBorder} ${palette.cardHoverBorder} shadow-xs px-3.5 py-3 flex items-center justify-between gap-3 text-left transition cursor-pointer`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#0568e6] text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <div className={`w-10 h-10 rounded-xl ${palette.primaryBadgeBg} text-white flex items-center justify-center shrink-0 shadow-xs`}>
                     <FileText className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-sm font-extrabold text-[#0d1b3e] leading-tight">
+                    <div className={`text-sm font-extrabold ${palette.cardTitle} leading-tight`}>
                       Privacy Policy
                     </div>
-                    <div className="text-xs font-medium text-[#475569] mt-0.5 truncate">
+                    <div className={`text-xs font-medium ${palette.cardMuted} mt-0.5 truncate`}>
                       Learn more about our privacy practices
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="w-5 h-5 text-[#1e293b] shrink-0" />
+                <ChevronRight className={`w-5 h-5 ${palette.cardBody} shrink-0`} />
               </button>
 
               {/* Quick Tools Links */}
@@ -742,7 +748,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveView('audit')}
-                  className="py-2 px-2 rounded-xl bg-white/90 hover:bg-white border border-[#dbe5f6] text-[11px] font-bold text-[#0b4bb8] flex items-center justify-center gap-1 shadow-xs cursor-pointer"
+                  className={`py-2 px-2 rounded-xl ${palette.cardBg} ${palette.cardHoverBorder} border ${palette.cardBorder} text-[11px] font-bold ${palette.accentText} flex items-center justify-center gap-1 shadow-xs cursor-pointer`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>Live Audit</span>
@@ -750,7 +756,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveView('logs')}
-                  className="py-2 px-2 rounded-xl bg-white/90 hover:bg-white border border-[#dbe5f6] text-[11px] font-bold text-[#0b4bb8] flex items-center justify-center gap-1 shadow-xs cursor-pointer"
+                  className={`py-2 px-2 rounded-xl ${palette.cardBg} ${palette.cardHoverBorder} border ${palette.cardBorder} text-[11px] font-bold ${palette.accentText} flex items-center justify-center gap-1 shadow-xs cursor-pointer`}
                 >
                   <Terminal className="w-3.5 h-3.5 shrink-0" />
                   <span>Logs ({logs.length})</span>
@@ -758,7 +764,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveView('proxy')}
-                  className="py-2 px-2 rounded-xl bg-white/90 hover:bg-white border border-[#dbe5f6] text-[11px] font-bold text-[#0b4bb8] flex items-center justify-center gap-1 shadow-xs cursor-pointer"
+                  className={`py-2 px-2 rounded-xl ${palette.cardBg} ${palette.cardHoverBorder} border ${palette.cardBorder} text-[11px] font-bold ${palette.accentText} flex items-center justify-center gap-1 shadow-xs cursor-pointer`}
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
                   <span>HTTPS Check</span>
@@ -769,78 +775,78 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
 
           {activeView === 'policy' && (
             <div className="space-y-3 text-xs">
-              <div className="rounded-2xl bg-white border border-[#dbe5f6] p-4 shadow-xs space-y-2.5">
-                <div className="flex items-center gap-2 text-[#0568e6] font-extrabold text-sm">
+              <div className={`rounded-2xl ${palette.cardBg} border ${palette.cardBorder} p-4 shadow-xs space-y-2.5`}>
+                <div className={`flex items-center gap-2 ${palette.accentText} font-extrabold text-sm`}>
                   <FileText className="w-4 h-4" />
                   <span>NABZ Technologies Privacy Policy</span>
                 </div>
-                <p className="text-slate-600 leading-relaxed">
+                <p className={`${palette.cardMuted} leading-relaxed`}>
                   NABZ TUNNEL VPN secures DNS requests via encrypted TLS/DoH/DoT channels and tunnels full traffic when connected to a provisioned VPN gateway.
                   On-device diagnostics stay in volatile memory when Local Zero-Log Mode is enabled; external DNS resolvers and relays remain governed by their respective operators.
                 </p>
-                <ul className="space-y-1.5 text-slate-700">
+                <ul className={`space-y-1.5 ${palette.cardBody}`}>
                   <li className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                     <span>Android VpnService creates a user-approved local TUN interface without root access.</span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                     <span>Local Zero-Log Mode prevents saving connection history to app storage (third-party servers are outside app control).</span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                     <span>Kill Switch monitors drops during network transitions; enable Android Always-On VPN for OS lockdown.</span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                     <span>IPv6 sinkhole routing prevents dual-stack DNS and address leaks while active.</span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>No cross-app tracking, no ad SDKs, and SHA-256 verified remote configuration/APK updates.</span>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <span>No cross-app tracking, no ad SDKs, and SHA-256 verified remote configuration/OTA updates.</span>
                   </li>
                 </ul>
               </div>
 
-              <div className="rounded-2xl bg-white border border-[#dbe5f6] p-3.5 shadow-xs space-y-2">
-                <div className="font-extrabold text-[#0d1b3e] text-xs uppercase tracking-wider">
+              <div className={`rounded-2xl ${palette.cardBg} border ${palette.cardBorder} p-3.5 shadow-xs space-y-2`}>
+                <div className={`font-extrabold ${palette.cardTitle} text-xs uppercase tracking-wider`}>
                   Privacy &amp; Protection Controls
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#f4f8ff] border border-[#dbe5f6] cursor-pointer">
-                    <span className="font-semibold text-[#0d1b3e]">Kill Switch</span>
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl ${palette.infoBoxBg} border cursor-pointer`}>
+                    <span className={`font-semibold ${palette.cardTitle}`}>Kill Switch</span>
                     <input
                       type="checkbox"
                       checked={killSwitchEnabled}
                       onChange={(e) => onToggleKillSwitch(e.target.checked)}
-                      className="accent-[#0568e6]"
+                      className={palette.checkboxAccent}
                     />
                   </label>
-                  <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#f4f8ff] border border-[#dbe5f6] cursor-pointer">
-                    <span className="font-semibold text-[#0d1b3e]">Zero-Log Mode</span>
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl ${palette.infoBoxBg} border cursor-pointer`}>
+                    <span className={`font-semibold ${palette.cardTitle}`}>Zero-Log Mode</span>
                     <input
                       type="checkbox"
                       checked={zeroLogMode}
                       onChange={(e) => onToggleZeroLogMode(e.target.checked)}
-                      className="accent-[#0568e6]"
+                      className={palette.checkboxAccent}
                     />
                   </label>
-                  <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#f4f8ff] border border-[#dbe5f6] cursor-pointer">
-                    <span className="font-semibold text-[#0d1b3e]">Auto-Reconnect</span>
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl ${palette.infoBoxBg} border cursor-pointer`}>
+                    <span className={`font-semibold ${palette.cardTitle}`}>Auto-Reconnect</span>
                     <input
                       type="checkbox"
                       checked={autoReconnect}
                       onChange={(e) => onToggleAutoReconnect(e.target.checked)}
-                      className="accent-[#0568e6]"
+                      className={palette.checkboxAccent}
                     />
                   </label>
-                  <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#f4f8ff] border border-[#dbe5f6] cursor-pointer">
-                    <span className="font-semibold text-[#0d1b3e]">Auto-Connect</span>
+                  <label className={`flex items-center justify-between p-2.5 rounded-xl ${palette.infoBoxBg} border cursor-pointer`}>
+                    <span className={`font-semibold ${palette.cardTitle}`}>Auto-Connect</span>
                     <input
                       type="checkbox"
                       checked={autoConnectOnLaunch}
                       onChange={(e) => onToggleAutoConnectOnLaunch(e.target.checked)}
-                      className="accent-[#0568e6]"
+                      className={palette.checkboxAccent}
                     />
                   </label>
                 </div>
@@ -851,13 +857,13 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           {activeView === 'audit' && (
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-[#0d1b3e] font-extrabold text-sm">Live TLS &amp; Leak Audit</span>
+                <span className={`${palette.cardTitle} font-extrabold text-sm`}>Live TLS &amp; Leak Audit</span>
                 <div className="flex gap-1.5">
                   {typeof bridge?.openVpnLockdownSettings === 'function' && (
                     <button
                       type="button"
                       onClick={() => bridge.openVpnLockdownSettings()}
-                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-[#dbe5f6] text-[11px] font-bold text-[#0d1b3e] cursor-pointer"
+                      className={`px-2.5 py-1.5 rounded-lg ${palette.cardBg} border ${palette.cardBorder} text-[11px] font-bold ${palette.cardTitle} cursor-pointer`}
                     >
                       OS VPN Settings
                     </button>
@@ -866,7 +872,7 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                     type="button"
                     onClick={runPrivacyAudit}
                     disabled={auditing}
-                    className="px-3 py-1.5 rounded-lg bg-[#0568e6] hover:bg-[#0454bd] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    className={`px-3 py-1.5 rounded-lg ${palette.primaryButtonSolid} text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer`}
                   >
                     <RefreshCw className={`w-3 h-3 ${auditing ? 'animate-spin' : ''}`} />
                     <span>Re-Audit</span>
@@ -875,9 +881,9 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
               </div>
 
               {auditMeta && (
-                <div className="p-2.5 rounded-xl bg-white border border-[#dbe5f6] font-mono text-[11px] flex items-center justify-between shadow-xs">
+                <div className={`p-2.5 rounded-xl ${palette.cardBg} border ${palette.cardBorder} font-mono text-[11px] flex items-center justify-between shadow-xs`}>
                   <span className="truncate">{auditMeta.tlsProtocol} &bull; Encrypted Shield</span>
-                  <span className={auditMeta.serverVerified ? 'text-[#067a32] font-bold' : 'text-amber-600 font-bold'}>
+                  <span className={auditMeta.serverVerified ? 'text-emerald-500 font-bold' : 'text-amber-500 font-bold'}>
                     {auditMeta.serverVerified ? 'VERIFIED' : 'CHECK'}
                   </span>
                 </div>
@@ -887,11 +893,11 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
                 {auditIndicators.map((ind) => (
                   <div
                     key={ind.key}
-                    className="p-2.5 rounded-xl bg-white border border-[#dbe5f6] flex items-center justify-between gap-2 shadow-xs"
+                    className={`p-2.5 rounded-xl ${palette.cardBg} border ${palette.cardBorder} flex items-center justify-between gap-2 shadow-xs`}
                   >
                     <div className="min-w-0">
-                      <div className="font-bold text-[#0d1b3e]">{ind.label}</div>
-                      <div className="text-[11px] text-slate-500">{ind.detail}</div>
+                      <div className={`font-bold ${palette.cardTitle}`}>{ind.label}</div>
+                      <div className={`text-[11px] ${palette.cardMuted}`}>{ind.detail}</div>
                     </div>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
@@ -915,19 +921,19 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           {activeView === 'logs' && (
             <div className="space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-extrabold text-[#0d1b3e]">
+                <span className={`text-sm font-extrabold ${palette.cardTitle}`}>
                   Connection Log ({logs.length})
                 </span>
                 <button
                   type="button"
                   onClick={onClearLogs}
-                  className="flex items-center gap-1 text-xs font-bold text-rose-600 hover:underline cursor-pointer"
+                  className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:underline cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Clear Logs</span>
                 </button>
               </div>
-              <div className="rounded-2xl bg-[#041236] border border-[#142b66] p-3 h-72 overflow-y-auto font-mono text-[11px] space-y-1 text-slate-200 shadow-inner">
+              <div className={`rounded-2xl ${palette.logBoxBg} border p-3 h-72 overflow-y-auto font-mono text-[11px] space-y-1 text-slate-200 shadow-inner`}>
                 {logs.length === 0 ? (
                   <div className="text-slate-400 text-center py-12">
                     {zeroLogMode ? 'Zero-Log Privacy Mode active.' : 'No events recorded yet.'}
@@ -955,35 +961,36 @@ export const PrivacyLogsModal: React.FC<PrivacyLogsModalProps> = ({
           )}
 
           {activeView === 'proxy' && (
-            <div className="rounded-2xl bg-slate-900 p-3 text-white shadow-sm">
+            <div className="rounded-2xl shadow-sm">
               <TunnelProxyBrowser
                 isConnected={isConnected}
                 activeNodeIp={activeIp}
                 activeNodeName={selectedServer.name}
                 sessionId={sessionId}
+                theme={theme}
               />
             </div>
           )}
         </div>
 
-        {/* Bottom Curved Dark Navy Footer */}
-        <footer className="relative shrink-0 bg-[#03184d] text-white pt-4 pb-3 px-4 text-center">
+        {/* Bottom Curved Theme-Matched Footer */}
+        <footer className={`relative shrink-0 ${palette.footerBg} text-white pt-4 pb-3 px-4 text-center`}>
           <svg
             viewBox="0 0 400 22"
             preserveAspectRatio="none"
             className="absolute -top-5 left-0 w-full h-5 pointer-events-none"
             aria-hidden="true"
           >
-            <path d="M0,22 Q200,0 400,22 L400,22 L0,22 Z" fill="#03184d" />
-            <path d="M0,22 Q200,0 400,22" fill="none" stroke="#1a75ff" strokeWidth="2.5" />
+            <path d="M0,22 Q200,0 400,22 L400,22 L0,22 Z" fill={palette.accentDarkHex} />
+            <path d="M0,22 Q200,0 400,22" fill="none" stroke={palette.footerStrokeHex} strokeWidth="2.5" />
           </svg>
           <div className="text-sm font-black tracking-wide uppercase">NABZ TUNNEL VPN</div>
           <div className="flex items-center justify-center gap-3 mt-0.5">
-            <span className="h-px w-10 bg-blue-500/40" />
-            <span className="text-[11px] italic text-blue-100 font-medium">
+            <span className={`h-px w-10 ${palette.footerDivider}`} />
+            <span className={`text-[11px] italic ${palette.footerSubtext} font-medium`}>
               Surf Safely. Stay Private.
             </span>
-            <span className="h-px w-10 bg-blue-500/40" />
+            <span className={`h-px w-10 ${palette.footerDivider}`} />
           </div>
         </footer>
       </div>

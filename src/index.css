@@ -24,19 +24,19 @@
 
 @keyframes arrowReciprocateDown {
   0%, 100% {
-    transform: translateY(-2.2px);
+    transform: translateY(-1.6px);
   }
   50% {
-    transform: translateY(2.6px);
+    transform: translateY(1.8px);
   }
 }
 
 @keyframes arrowReciprocateUp {
   0%, 100% {
-    transform: translateY(2.4px);
+    transform: translateY(1.8px);
   }
   50% {
-    transform: translateY(-2.4px);
+    transform: translateY(-1.6px);
   }
 }
 

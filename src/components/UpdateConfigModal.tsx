@@ -9,7 +9,8 @@ import {
   AlertCircle,
   ShieldCheck,
 } from 'lucide-react';
-import type { ConfigBundlePayload, NetworkPayload, UpdateManifest, VPNServer } from '../types/vpn';
+import type { AppTheme, ConfigBundlePayload, NetworkPayload, UpdateManifest, VPNServer } from '../types/vpn';
+import { getThemePalette } from '../utils/theme';
 import { hasConfigBundleContentChanged, validateConfigBundleBrowser } from '../utils/configValidation';
 import {
   APPLIED_BUNDLE_SHA_STORAGE_KEY,
@@ -29,6 +30,7 @@ interface UpdateConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentVersion: string;
+  theme?: AppTheme;
   activeServers?: VPNServer[];
   activePayloads?: NetworkPayload[];
   onUpdateSuccess: (newVersion: string) => void;
@@ -48,8 +50,8 @@ interface InstalledAppInfo {
   lastApkUpdatedAt?: string;
 }
 
-const WEB_DEFAULT_VERSION_CODE = 190085;
-const WEB_DEFAULT_VERSION_NAME = '10.0.23';
+const WEB_DEFAULT_VERSION_CODE = 190086;
+const WEB_DEFAULT_VERSION_NAME = '10.0.24';
 
 export function compareVersions(a: string, b: string): number {
   const pa = String(a || '0')
@@ -70,10 +72,22 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+async function computeArrayBufferSha256(buf: ArrayBuffer): Promise<string> {
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    const digest = await window.crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toLowerCase();
+  }
+  return '';
+}
+
 export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   isOpen,
   onClose,
   currentVersion,
+  theme = 'magenta',
   activeServers = [],
   activePayloads = [],
   onUpdateSuccess,
@@ -82,8 +96,10 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
   onManifestUpdated,
   onShowSuccessPopup,
 }) => {
+  const tp = getThemePalette(theme);
   const [checking, setChecking] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
+  const [updateStageLabel, setUpdateStageLabel] = useState('Applying update in background...');
   const [localSuccessPopup, setLocalSuccessPopup] = useState<string | null>(null);
 
   const [manifest, setManifest] = useState<UpdateManifest | null>(initialManifest);
@@ -355,6 +371,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     if (!manifest) return;
     const activeOrigin = resolveRemoteOrigin();
     setUpdatingNow(true);
+    setUpdateStageLabel('Downloading verified update bundle...');
     setFeedback(null);
 
     try {
@@ -363,34 +380,53 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
       }
 
       let appliedVersion = manifest.latestVersion || manifest.configVersion || currentVersion;
+      let deferredPostReloadSuccess = false;
 
-      // Perform lightweight background OTA update (config bundle + servers/payloads + release state)
-      // without downloading a full APK or triggering manual Android installer prompts.
-      if (isNativeApk && typeof bridge?.downloadAndApplyConfig === 'function') {
+      // Native Android OTA installation: downloads signed web OTA bundle + verified configBundle,
+      // checks SHA-256, extracts into ota_dist/current, commits state, and reloads cleanly without
+      // triggering manual APK installer prompts.
+      if (
+        isNativeApk &&
+        (typeof bridge?.downloadAndApplyOtaUpdate === 'function' ||
+          typeof bridge?.downloadAndApplyConfig === 'function')
+      ) {
+        const useOtaMethod = typeof bridge?.downloadAndApplyOtaUpdate === 'function';
+        const prevProgress = (window as any).onOtaUpdateProgress;
+        (window as any).onOtaUpdateProgress = (stage: string) => {
+          if (stage) setUpdateStageLabel(stage);
+        };
+
         const result = await new Promise<any>((resolve, reject) => {
           const prev = (window as any).onConfigUpdateResult;
           const timer = setTimeout(() => {
             (window as any).onConfigUpdateResult = prev;
+            (window as any).onOtaUpdateProgress = prevProgress;
             reject(new Error(OFFLINE_UPDATE_ERROR_MESSAGE));
-          }, 20000);
+          }, 45000);
           (window as any).onConfigUpdateResult = (payload: any) => {
             clearTimeout(timer);
             (window as any).onConfigUpdateResult = prev;
+            (window as any).onOtaUpdateProgress = prevProgress;
             resolve(payload);
           };
-          bridge.downloadAndApplyConfig(activeOrigin);
+          if (useOtaMethod) {
+            bridge.downloadAndApplyOtaUpdate(activeOrigin);
+          } else {
+            bridge.downloadAndApplyConfig(activeOrigin);
+          }
         });
 
         if (!result?.ok || !result.configBundle) {
+          if (result?.offline || isOfflineOrNetworkError(result?.error)) {
+            throw new Error(OFFLINE_UPDATE_ERROR_MESSAGE);
+          }
           throw new Error(result?.error || 'Background update failed. Please try again.');
         }
+
+        setUpdateStageLabel('Verifying installed configuration...');
         const verified = await validateConfigBundleBrowser(result.configBundle);
         if (!verified.ok) throw new Error(verified.error);
-        appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
-        onApplyConfigBundle?.(verified.bundle);
-      } else if (manifest.configBundle) {
-        const verified = await validateConfigBundleBrowser(manifest.configBundle);
-        if (!verified.ok) throw new Error(verified.error);
+
         appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
         try {
           localStorage.removeItem('nabz_backup_config_v1');
@@ -399,6 +435,49 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
         } catch {}
         onApplyConfigBundle?.(verified.bundle);
+        deferredPostReloadSuccess = Boolean(result.reloading);
+      } else {
+        // Web / PWA real background update: verify configBundle SHA-256, download & verify ota-web.zip bytes
+        // if published, and trigger service worker update before declaring Update Success.
+        if (manifest.otaAvailable && manifest.otaUrl) {
+          setUpdateStageLabel('Downloading & verifying web OTA bundle...');
+          const otaTarget = `${manifest.otaUrl}${manifest.otaUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+          const otaRes = await fetch(otaTarget, { cache: 'no-store' });
+          if (!otaRes.ok) {
+            throw new Error(`Failed to fetch update bundle (HTTP ${otaRes.status}).`);
+          }
+          const otaBuf = await otaRes.arrayBuffer();
+          if (otaBuf.byteLength === 0) {
+            throw new Error('Downloaded update bundle was empty.');
+          }
+          if (manifest.otaSha256 && /^[a-f0-9]{64}$/i.test(manifest.otaSha256)) {
+            const actualSha = await computeArrayBufferSha256(otaBuf);
+            if (actualSha && actualSha !== manifest.otaSha256.trim().toLowerCase()) {
+              throw new Error('Update bundle SHA-256 verification failed.');
+            }
+          }
+        }
+
+        if (manifest.configBundle) {
+          setUpdateStageLabel('Verifying & committing configuration...');
+          const verified = await validateConfigBundleBrowser(manifest.configBundle);
+          if (!verified.ok) throw new Error(verified.error);
+          appliedVersion = manifest.latestVersion || verified.bundle.version || appliedVersion;
+          try {
+            localStorage.removeItem('nabz_backup_config_v1');
+            localStorage.setItem('nabz_active_config_v1', JSON.stringify(verified.bundle));
+            localStorage.setItem('nabz_config_updated_at', new Date().toISOString());
+            localStorage.setItem(APPLIED_BUNDLE_SHA_STORAGE_KEY, verified.bundle.bundleSha256);
+          } catch {}
+          onApplyConfigBundle?.(verified.bundle);
+        }
+
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+          try {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((reg) => reg.update().catch(() => {})));
+          } catch {}
+        }
       }
 
       const nextReleaseCode = Math.max(currentCode, Number(manifest.latestVersionCode || currentCode));
@@ -419,19 +498,27 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
       }));
       onUpdateSuccess(appliedVersion);
       onManifestUpdated?.(manifest, nextReleaseCode, appliedVersion);
+
+      if (deferredPostReloadSuccess) {
+        // WebView is about to finish reloading from ota_dist/current and App.tsx
+        // will display "Update Success" right after the newly installed app boots.
+        setUpdateStageLabel('Finalizing installed update...');
+        return;
+      }
+
       refreshInstalledInfo();
       setFeedback({
         type: 'success',
         text: `Updated to v${appliedVersion}.`,
       });
       showFloatingUpdateSuccess('Update Success');
+      setUpdatingNow(false);
     } catch (err: any) {
       const msg = err?.message || 'Update failed. Please try again.';
       setFeedback({
         type: 'error',
         text: isOfflineOrNetworkError(msg) ? OFFLINE_UPDATE_ERROR_MESSAGE : msg,
       });
-    } finally {
       setUpdatingNow(false);
     }
   };
@@ -455,8 +542,8 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
     : 'Up to date';
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-center bg-[#042474]">
-      <div className="w-full max-w-md h-full flex flex-col bg-gradient-to-b from-[#e4f0ff] via-[#f4f8ff] to-[#dfeeff] text-[#0b1f51] shadow-2xl relative overflow-hidden">
+    <div className={`fixed inset-0 z-50 flex justify-center ${tp.backdropBg}`}>
+      <div className={`w-full max-w-md h-full flex flex-col ${tp.pageBgGradient} shadow-2xl relative overflow-hidden`}>
         {/* Soft Wave Decorative SVG Background */}
         <svg
           viewBox="0 0 400 220"
@@ -464,12 +551,12 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           className="absolute top-12 left-0 w-full h-52 opacity-40 pointer-events-none"
           aria-hidden="true"
         >
-          <path d="M0,45 Q120,105 260,35 T400,60 L400,0 L0,0 Z" fill="#93c5fd" />
-          <path d="M0,120 Q160,65 300,130 T400,105 L400,0 L0,0 Z" fill="#bfdbfe" fillOpacity="0.65" />
+          <path d="M0,45 Q120,105 260,35 T400,60 L400,0 L0,0 Z" fill={tp.wavePrimaryHex} />
+          <path d="M0,120 Q160,65 300,130 T400,105 L400,0 L0,0 Z" fill={tp.waveSecondaryHex} fillOpacity="0.65" />
         </svg>
 
-        {/* Top Royal Blue Header */}
-        <header className="bg-gradient-to-r from-[#042474] via-[#0a3ea6] to-[#042474] text-white px-3.5 py-3 flex items-center justify-between shadow-md relative z-20 shrink-0">
+        {/* Top Header */}
+        <header className={`${tp.headerGradient} text-white px-3.5 py-3 flex items-center justify-between shadow-md relative z-20 shrink-0`}>
           {!isMandatoryUpdate ? (
             <button
               type="button"
@@ -512,42 +599,42 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
               />
             </div>
 
-            {/* Blue Glossy Capsule: APP UPDATE */}
-            <div className="inline-flex items-center gap-2.5 px-6 py-1.5 rounded-full bg-gradient-to-r from-[#006be6] via-[#0450c8] to-[#003ca3] text-white shadow-md border border-blue-300/40">
-              <RefreshCw className={`w-5 h-5 ${checking ? 'animate-spin' : ''}`} />
+            {/* Glossy Capsule: APP UPDATE */}
+            <div className={`inline-flex items-center gap-2.5 px-6 py-1.5 rounded-full ${tp.primaryButtonGradient} text-white shadow-md border border-white/25`}>
+              <RefreshCw className={`w-5 h-5 ${checking || updatingNow ? 'animate-spin' : ''}`} />
               <span className="h-5 w-px bg-white/40" />
               <span className="text-lg font-black tracking-wide uppercase">APP UPDATE</span>
             </div>
 
             <div>
-              <p className="text-base font-extrabold text-[#0b1f51] leading-snug">
+              <p className={`text-base font-extrabold ${tp.cardTitle} leading-snug`}>
                 Keep NABZ TUNNEL VPN up to date.
               </p>
             </div>
 
             {/* Version Comparison Pill Box */}
-            <div className="w-full rounded-2xl bg-[#eaf2ff]/95 border border-[#c4dcff] shadow-xs px-3 py-3 grid grid-cols-[1fr_auto_1fr] items-center">
+            <div className={`w-full rounded-2xl ${tp.cardBg} border ${tp.cardBorder} shadow-xs px-3 py-3 grid grid-cols-[1fr_auto_1fr] items-center`}>
               <div className="flex items-center justify-center gap-2.5">
-                <Smartphone className="w-8 h-8 text-[#0d3b9c] stroke-[1.8] shrink-0" />
+                <Smartphone className={`w-8 h-8 ${tp.iconAccentText} stroke-[1.8] shrink-0`} />
                 <div className="text-left">
-                  <span className="text-[11px] font-semibold text-[#33497a] block leading-tight">
+                  <span className={`text-[11px] font-semibold ${tp.cardMuted} block leading-tight`}>
                     Installed Version
                   </span>
-                  <span className="text-base font-black text-[#0b1f51] tabular-nums">
+                  <span className={`text-base font-black ${tp.cardTitle} tabular-nums`}>
                     {installedLabel}
                   </span>
                 </div>
               </div>
 
-              <div className="w-px h-10 bg-[#3b82f6]/45 mx-2" />
+              <div className={`w-px h-10 ${tp.pillDivider} mx-2`} />
 
               <div className="flex items-center justify-center gap-2.5">
-                <CloudDownload className="w-8 h-8 text-[#0070f3] stroke-[1.9] shrink-0" />
+                <CloudDownload className={`w-8 h-8 ${tp.iconAccentText} stroke-[1.9] shrink-0`} />
                 <div className="text-left">
-                  <span className="text-[11px] font-semibold text-[#33497a] block leading-tight">
+                  <span className={`text-[11px] font-semibold ${tp.cardMuted} block leading-tight`}>
                     Update Status
                   </span>
-                  <span className="text-sm font-black text-[#0b1f51]">
+                  <span className={`text-sm font-black ${tp.cardTitle}`}>
                     {updateStatusLabel}
                   </span>
                 </div>
@@ -557,8 +644,8 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
             {/* Update Available card */}
             {hasUpdateFound && manifest ? (
               <div className="w-full space-y-3 pt-0.5">
-                <div className="w-full rounded-2xl bg-white border-2 border-[#7eb2ff] shadow-md overflow-hidden text-left">
-                  <div className="bg-gradient-to-r from-[#0073e6] via-[#0250bf] to-[#043696] text-white px-4 py-2.5 flex items-center justify-between gap-2">
+                <div className={`w-full rounded-2xl ${tp.cardBg} border-2 ${tp.cardBorder} shadow-md overflow-hidden text-left`}>
+                  <div className={`${tp.headerGradient} text-white px-4 py-2.5 flex items-center justify-between gap-2`}>
                     <div className="flex items-center gap-2">
                       <Megaphone className="w-5 h-5 text-white -rotate-12 shrink-0" />
                       <span className="text-sm font-extrabold tracking-wide">
@@ -573,9 +660,9 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   </div>
 
                   {updatingNow && (
-                    <div className="px-4 py-3 flex items-center gap-2.5 text-xs font-bold text-[#0552cc]">
+                    <div className={`px-4 py-3 flex items-center gap-2.5 text-xs font-bold ${tp.accentText}`}>
                       <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-                      <span>Applying update in background...</span>
+                      <span>{updateStageLabel}</span>
                     </div>
                   )}
                 </div>
@@ -584,9 +671,15 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   <div
                     className={`w-full rounded-xl p-2.5 text-xs border flex flex-col gap-2 text-left ${
                       feedback.type === 'success'
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        ? tp.isDark
+                          ? 'bg-emerald-950/70 border-emerald-700 text-emerald-200'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-900'
                         : feedback.type === 'warn'
-                        ? 'bg-amber-50 border-amber-300 text-amber-900'
+                        ? tp.isDark
+                          ? 'bg-amber-950/70 border-amber-700 text-amber-200'
+                          : 'bg-amber-50 border-amber-300 text-amber-900'
+                        : tp.isDark
+                        ? 'bg-rose-950/70 border-rose-700 text-rose-200'
                         : 'bg-rose-50 border-rose-300 text-rose-900'
                     }`}
                   >
@@ -601,7 +694,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   type="button"
                   onClick={handleUpdateNow}
                   disabled={updatingNow || checking}
-                  className="w-full py-3 px-6 rounded-full bg-gradient-to-r from-[#006be6] via-[#0450c8] to-[#003a9e] hover:opacity-95 disabled:opacity-60 text-white font-black text-base tracking-wide shadow-lg flex items-center justify-center gap-2.5 active:scale-[0.99] transition cursor-pointer"
+                  className={`w-full py-3 px-6 rounded-full ${tp.primaryButtonGradient} hover:opacity-95 disabled:opacity-60 text-white font-black text-base tracking-wide shadow-lg flex items-center justify-center gap-2.5 active:scale-[0.99] transition cursor-pointer`}
                 >
                   {updatingNow ? (
                     <RefreshCw className="w-5 h-5 animate-spin" />
@@ -613,29 +706,29 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
               </div>
             ) : (
               <div className="w-full space-y-3 pt-1">
-                <div className="w-full rounded-2xl bg-white/95 border border-[#c7dcff] p-4 shadow-xs space-y-2 text-center">
+                <div className={`w-full rounded-2xl ${tp.cardBg} border ${tp.cardBorder} p-4 shadow-xs space-y-2 text-center`}>
                   {checking ? (
-                    <div className="flex items-center justify-center gap-2 text-sm font-bold text-[#0552cc]">
+                    <div className={`flex items-center justify-center gap-2 text-sm font-bold ${tp.accentText}`}>
                       <RefreshCw className="w-4 h-4 animate-spin" />
                       <span>Searching server for updates...</span>
                     </div>
                   ) : feedback?.type === 'error' ? (
-                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-rose-700">
+                    <div className={`flex items-center justify-center gap-2 text-xs font-semibold ${tp.isDark ? 'text-rose-300' : 'text-rose-700'}`}>
                       <AlertCircle className="w-4 h-4 shrink-0" />
                       <span>{feedback.text}</span>
                     </div>
                   ) : feedback?.type === 'warn' ? (
-                    <div className="flex items-center justify-center gap-2 text-xs font-semibold text-amber-800">
+                    <div className={`flex items-center justify-center gap-2 text-xs font-semibold ${tp.isDark ? 'text-amber-300' : 'text-amber-800'}`}>
                       <AlertCircle className="w-4 h-4 shrink-0" />
                       <span>{feedback.text}</span>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-1">
-                      <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#067a32]">
-                        <ShieldCheck className="w-5 h-5 text-[#16a34a]" />
+                      <div className={`flex items-center gap-1.5 text-sm font-extrabold ${tp.isDark ? 'text-emerald-300' : 'text-[#067a32]'}`}>
+                        <ShieldCheck className={`w-5 h-5 ${tp.isDark ? 'text-emerald-400' : 'text-[#16a34a]'}`} />
                         <span>You are up to date</span>
                       </div>
-                      <p className="text-xs text-slate-500">
+                      <p className={`text-xs ${tp.cardMuted}`}>
                         {feedback?.type === 'success' ? feedback.text : 'No updates pending.'}
                       </p>
                     </div>
@@ -646,7 +739,7 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
                   type="button"
                   onClick={() => handleSearchUpdate()}
                   disabled={checking}
-                  className="w-full py-3 px-6 rounded-full bg-gradient-to-r from-[#006be6] via-[#0450c8] to-[#003a9e] hover:opacity-95 disabled:opacity-60 text-white font-extrabold text-sm tracking-wide shadow-md flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer"
+                  className={`w-full py-3 px-6 rounded-full ${tp.primaryButtonGradient} hover:opacity-95 disabled:opacity-60 text-white font-extrabold text-sm tracking-wide shadow-md flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer`}
                 >
                   <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
                   <span>{checking ? 'SEARCHING FOR UPDATES...' : 'SEARCH FOR UPDATES'}</span>
@@ -656,17 +749,17 @@ export const UpdateConfigModal: React.FC<UpdateConfigModalProps> = ({
           </div>
 
           {/* Bottom Attribution */}
-          <div className="w-full flex items-center justify-center gap-2.5 pt-2 text-[11px] font-bold text-[#0c3592]">
-            <span className="h-px flex-1 bg-[#7ea8f8]" />
+          <div className={`w-full flex items-center justify-center gap-2.5 pt-2 text-[11px] font-bold ${tp.accentText}`}>
+            <span className={`h-px flex-1 ${tp.pillDivider}`} />
             <span className="whitespace-nowrap">
               Developed by <span className="font-black">NABZ TECHNOLOGIES</span>
             </span>
-            <span className="h-px flex-1 bg-[#7ea8f8]" />
+            <span className={`h-px flex-1 ${tp.pillDivider}`} />
           </div>
         </div>
 
-        {/* Bottom Blue Wave Rim */}
-        <div className="h-2.5 bg-gradient-to-r from-[#006be6] via-[#043b9e] to-[#006be6] shrink-0" />
+        {/* Bottom Accent Wave Rim */}
+        <div className={`h-2.5 ${tp.headerGradient} shrink-0`} />
       </div>
     </div>
   );

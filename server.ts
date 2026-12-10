@@ -21,9 +21,9 @@ import {
 } from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '10.0.23';
-const APP_VERSION_CODE = 190085;
-const CONFIG_VERSION = '10.0.23';
+const APP_VERSION = '10.0.24';
+const APP_VERSION_CODE = 190086;
+const CONFIG_VERSION = '10.0.24';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -1213,15 +1213,43 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     res.json({ receivedBytes, timestamp: Date.now() });
   });
 
-  // 10. ONLINE UPDATE MANIFEST, VERIFIED CONFIG BUNDLE & APK METADATA
+  // 10. ONLINE UPDATE MANIFEST, VERIFIED CONFIG BUNDLE, OTA WEB ZIP & APK METADATA
   let cachedApkDigest: { mtimeMs: number; size: number; sha256: string } | null = null;
+  let cachedOtaDigest: { mtimeMs: number; size: number; sha256: string } | null = null;
 
   const resolveArtifactPath = (filename: string): string | null => {
-    const candidates = [path.resolve('public', filename), path.resolve('dist', filename)];
+    const candidates = [
+      path.resolve('updates', filename),
+      path.resolve('public', filename),
+      path.resolve('dist', filename),
+    ];
     for (const candidate of candidates) {
       if (fs.existsSync(candidate)) return candidate;
     }
     return null;
+  };
+
+  const getOtaArtifactInfo = () => {
+    const otaFile = resolveArtifactPath('ota-web.zip');
+    try {
+      if (!otaFile) {
+        return { otaAvailable: false, otaUrl: '/updates/ota-web.zip', otaSizeBytes: 0, otaSha256: null as string | null };
+      }
+      const stat = fs.statSync(otaFile);
+      if (!cachedOtaDigest || cachedOtaDigest.mtimeMs !== stat.mtimeMs || cachedOtaDigest.size !== stat.size) {
+        const buf = fs.readFileSync(otaFile);
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        cachedOtaDigest = { mtimeMs: stat.mtimeMs, size: stat.size, sha256 };
+      }
+      return {
+        otaAvailable: true,
+        otaUrl: '/updates/ota-web.zip',
+        otaSizeBytes: cachedOtaDigest.size,
+        otaSha256: cachedOtaDigest.sha256,
+      };
+    } catch {
+      return { otaAvailable: false, otaUrl: '/updates/ota-web.zip', otaSizeBytes: 0, otaSha256: null as string | null };
+    }
   };
 
   const getApkArtifactInfo = () => {
@@ -1260,7 +1288,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
   };
 
-  const CONFIG_BUNDLE_ISSUED_AT = '2026-12-06T16:02:00.000Z';
+  const CONFIG_BUNDLE_ISSUED_AT = '2026-12-10T04:30:00.000Z';
 
   const buildCurrentConfigBundle = () => {
     const provisionedGateways = getConfiguredGateways().filter((g) => g.provisioned && g.ip);
@@ -1286,19 +1314,20 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     );
   };
 
+  const RELEASE_NOTES_V24 = [
+    'v10.0.24 (190086) Upgrade for v10.0.23 and earlier users',
+    'Real background OTA bundle installation & verified config sync with post-install Update Success',
+    'Full custom theme synchronization (M/D/G/B) across Privacy, Speed Test, Update, Hotshare, and Server screens',
+    'Upward upload arrow orientation vis-a-vis download and hardened VpnService DNS shield',
+    'Verified SHA-256 checksums, offline update guidance, and forward-only release enforcement',
+  ];
+
   const sendUpdateManifestPayload = (_req: express.Request, res: express.Response) => {
     const gateways = getConfiguredGateways();
     const provisionedGateways = gateways.filter((g) => g.provisioned).length;
     const apkInfo = getApkArtifactInfo();
+    const otaInfo = getOtaArtifactInfo();
     const configBundle = buildCurrentConfigBundle();
-
-    const releaseNotes = [
-      'v10.0.23 (190085) Upgrade for v10.0.22 and earlier users',
-      'Persistent update state and verified configuration retention across app restarts',
-      'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
-      'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
-      'Two-mode authentic Speed Test and live Privacy & Security verification indicators',
-    ];
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
@@ -1310,12 +1339,16 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       minSupportedVersionCode: 190080,
       mandatory: false,
       publishedAt: new Date().toISOString(),
-      releaseNotes,
+      releaseNotes: RELEASE_NOTES_V24,
       apkAvailable: apkInfo.apkAvailable,
       apkUrl: '/updates/latest.apk',
       apkSizeBytes: apkInfo.apkSizeBytes,
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
+      otaAvailable: otaInfo.otaAvailable,
+      otaUrl: otaInfo.otaUrl,
+      otaSizeBytes: otaInfo.otaSizeBytes,
+      otaSha256: otaInfo.otaSha256,
       onlineNodes: SERVERS_DATA.filter((n) => n.id !== 'auto-select').length,
       totalNodes: SERVERS_DATA.filter((n) => n.id !== 'auto-select').length,
       provisionedGateways,
@@ -1354,6 +1387,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     const provisionedGateways = gateways.filter((g) => g.provisioned).length;
     const onlineCount = liveChecks.filter((c) => c.reachable).length;
     const apkInfo = getApkArtifactInfo();
+    const otaInfo = getOtaArtifactInfo();
     const configBundle = buildCurrentConfigBundle();
 
     res.setHeader('Cache-Control', 'no-store');
@@ -1369,13 +1403,11 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       apkSizeBytes: apkInfo.apkSizeBytes,
       apkSha256: apkInfo.apkSha256,
       signingCertSha256: apkInfo.signingCertSha256,
-      releaseNotes: [
-        'v10.0.23 (190085) Upgrade for v10.0.22 and earlier users',
-        'Persistent update state and verified configuration retention across app restarts',
-        'Verified APK SHA-256 checksum, package ID, and signing certificate checks with retry handling',
-        'Accurate distinction between Encrypted DNS Shield resolvers and Full VPN Gateway slots',
-        'Two-mode authentic Speed Test and live Privacy & Security verification indicators',
-      ],
+      otaAvailable: otaInfo.otaAvailable,
+      otaUrl: otaInfo.otaUrl,
+      otaSizeBytes: otaInfo.otaSizeBytes,
+      otaSha256: otaInfo.otaSha256,
+      releaseNotes: RELEASE_NOTES_V24,
       onlineNodes: onlineCount,
       totalNodes: liveChecks.length,
       provisionedGateways,
@@ -1529,6 +1561,21 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
   };
 
   app.get(['/updates/latest.apk', '/api/download/apk', '/download/apk'], sendApkDownload);
+
+  // Real Background OTA Web Bundle Download Endpoint
+  const sendOtaDownload = (_req: express.Request, res: express.Response) => {
+    const otaFile = resolveArtifactPath('ota-web.zip');
+    if (otaFile) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="ota-web-v${APP_VERSION}.zip"`);
+      return res.sendFile(otaFile);
+    }
+    res.status(404).json({ error: 'OTA web bundle not generated yet' });
+  };
+
+  app.get(['/updates/ota-web.zip', '/ota-web.zip', '/api/download/ota'], sendOtaDownload);
 
   // Direct Android Studio Source Project Download
   app.get(['/api/download/android-source', '/download/source'], (_req, res) => {

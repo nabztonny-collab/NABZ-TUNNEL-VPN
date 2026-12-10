@@ -49,9 +49,10 @@ import { AppleSetupModal } from './components/AppleSetupModal';
 import { WelcomePopupModal } from './components/WelcomePopupModal';
 
 import { DEFAULT_UPDATE_ORIGIN, getEffectiveUpdateOrigin, isNativeAndroidRuntime, joinUpdateUrl } from './utils/updateOrigin';
+import { getThemePalette } from './utils/theme';
 
-const BUNDLED_CONFIG_VERSION = '10.0.23';
-const BUNDLED_VERSION_CODE = 190085;
+const BUNDLED_CONFIG_VERSION = '10.0.24';
+const BUNDLED_VERSION_CODE = 190086;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 const VPN_DISCLOSURE_STORAGE_KEY = 'nabz_vpn_disclosure_v1';
@@ -220,6 +221,7 @@ export default function App() {
 
 function NabzMainApp() {
   const [theme, setTheme] = useState<AppTheme>(resolveInitialTheme);
+  const tp = getThemePalette(theme);
 
   // Config & Endpoints
   const [configVersion, setConfigVersion] = useState<string>(BUNDLED_CONFIG_VERSION);
@@ -404,8 +406,23 @@ function NabzMainApp() {
         (window as any).AndroidVpn?.onAppReady?.();
       } catch {}
     });
-    return () => cancelAnimationFrame(raf);
-  }, []);
+    let active = true;
+    restoreDonePromiseRef.current
+      .catch(() => {})
+      .then(() => {
+        if (!active) return;
+        try {
+          const msg = String((window as any).AndroidVpn?.consumePendingUpdateSuccess?.() || '').trim();
+          if (msg) {
+            triggerUpdateSuccessPopup(msg);
+          }
+        } catch {}
+      });
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [triggerUpdateSuccessPopup]);
 
   useEffect(() => {
     zeroLogRef.current = zeroLogMode;
@@ -1838,7 +1855,7 @@ function NabzMainApp() {
             dismissedUpdateKey,
             manifest: backgroundManifest,
           }) && (
-            <div className="w-full rounded-xl bg-white/95 text-[#0b1f51] border border-blue-200 shadow-lg px-3 py-2 flex items-center justify-between gap-2">
+            <div className={`w-full rounded-xl bg-white/95 ${tp.homeBannerText} border ${tp.homeBannerBorder} shadow-lg px-3 py-2 flex items-center justify-between gap-2`}>
               <button
                 type="button"
                 onClick={() => {
@@ -1847,7 +1864,7 @@ function NabzMainApp() {
                 }}
                 className="flex items-center gap-2 text-left flex-1 min-w-0 cursor-pointer"
               >
-                <span className="w-7 h-7 rounded-full bg-[#006be6] text-white flex items-center justify-center shrink-0">
+                <span className={`w-7 h-7 rounded-full ${tp.homeBannerIconBg} text-white flex items-center justify-center shrink-0`}>
                   <Download className="w-3.5 h-3.5" />
                 </span>
                 <span className="min-w-0">
@@ -1923,6 +1940,7 @@ function NabzMainApp() {
       <ServerModal
         isOpen={isServerModalOpen}
         onClose={() => setIsServerModalOpen(false)}
+        theme={theme}
         selectedServer={selectedServer}
         servers={serversList}
         gateways={gatewaysList}
@@ -1936,6 +1954,7 @@ function NabzMainApp() {
       <PayloadModal
         isOpen={isPayloadModalOpen}
         onClose={() => setIsPayloadModalOpen(false)}
+        theme={theme}
         selectedPayload={selectedPayload}
         payloads={payloadsList}
         onSelectPayload={handleSelectPayload}
@@ -1945,6 +1964,7 @@ function NabzMainApp() {
       <RealSpeedTestModal
         isOpen={isSpeedTestOpen}
         onClose={() => setIsSpeedTestOpen(false)}
+        theme={theme}
         activeNodeName={
           activeSession?.nodeName ||
           (selectedServer.id === 'auto-select' && resolvedAutoServer
@@ -1974,6 +1994,7 @@ function NabzMainApp() {
       <HotshareModal
         isOpen={isHotshareModalOpen}
         onClose={() => setIsHotshareModalOpen(false)}
+        theme={theme}
         isVpnConnected={connectionState === 'connected'}
         isFullVpnGateway={Boolean(
           (selectedServer.id === 'auto-select' && resolvedAutoServer
@@ -1987,6 +2008,7 @@ function NabzMainApp() {
       <PrivacyLogsModal
         isOpen={isPrivacyModalOpen}
         onClose={() => setIsPrivacyModalOpen(false)}
+        theme={theme}
         logs={logs}
         onClearLogs={() => setLogs([])}
         isConnected={connectionState === 'connected'}
@@ -2031,6 +2053,7 @@ function NabzMainApp() {
         isOpen={isUpdateModalOpen}
         onClose={() => setIsUpdateModalOpen(false)}
         currentVersion={configVersion}
+        theme={theme}
         activeServers={serversList}
         activePayloads={payloadsList}
         initialManifest={backgroundManifest}
@@ -2064,6 +2087,8 @@ function NabzMainApp() {
       <AppleSetupModal
         isOpen={isAppleSetupOpen}
         onClose={() => setIsAppleSetupOpen(false)}
+        theme={theme}
+        version={configVersion}
         selectedServer={selectedServer}
         selectedPayload={selectedPayload}
         username={username}
@@ -2072,6 +2097,7 @@ function NabzMainApp() {
       <WelcomePopupModal
         isOpen={isWelcomeOpen}
         version={configVersion}
+        theme={theme}
         onClose={() => {
           try {
             localStorage.setItem(WELCOME_ACK_STORAGE_KEY, welcomeVersionKey);
@@ -2085,25 +2111,25 @@ function NabzMainApp() {
 
       {isVpnDisclosureOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl bg-white text-slate-900 shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="bg-gradient-to-r from-[#042474] to-[#0a3ea6] px-4 py-3.5 text-white flex items-center gap-2.5">
+          <div className={`w-full max-w-sm rounded-2xl ${tp.modalSurface} shadow-2xl border overflow-hidden`}>
+            <div className={`${tp.modalHeaderGradient} px-4 py-3.5 text-white flex items-center gap-2.5`}>
               <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0" />
               <h3 className="text-sm font-extrabold tracking-wide uppercase">
                 Encrypted Tunnel Disclosure
               </h3>
             </div>
-            <div className="p-4 space-y-3 text-xs text-slate-700 leading-relaxed">
+            <div className={`p-4 space-y-3 text-xs ${tp.cardBody} leading-relaxed`}>
               <p>
                 <strong>NABZ TUNNEL VPN</strong> uses the Android <strong>VpnService</strong> API to create a secure encrypted device-level tunnel that protects DNS queries and shields your traffic.
               </p>
-              <p className="text-slate-600">
+              <p className={tp.cardMuted}>
                 No browsing history or personal activity is collected, sold, or shared. You may revoke tunnel access at any time by tapping Disconnect.
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setIsVpnDisclosureOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className={`flex-1 py-2.5 rounded-xl border ${tp.cardBorder} font-bold ${tp.cardTitle} hover:opacity-80 cursor-pointer`}
                 >
                   Cancel
                 </button>
@@ -2120,7 +2146,7 @@ function NabzMainApp() {
                     reconnectAttemptRef.current = 0;
                     performConnectRef.current();
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-[#006be6] to-[#0440a8] text-white font-extrabold shadow-md cursor-pointer"
+                  className={`flex-1 py-2.5 rounded-xl ${tp.primaryButtonGradient} text-white font-extrabold shadow-md cursor-pointer`}
                 >
                   Agree &amp; Connect
                 </button>
