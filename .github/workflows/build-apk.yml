@@ -2,12 +2,15 @@ name: Build & Publish Signed NABZ APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
 
 permissions:
   contents: write
 
 jobs:
   build-signed-apk:
+    if: github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -99,7 +102,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/nabz-tunnel-vpn.apk public/nabz-signing-cert.sha256 public/nabz-vpn-android-source.zip public/update-manifest.json public/ota-web.zip updates/latest.apk updates/manifest.json updates/ota-web.zip
-          git diff --staged --quiet || git commit -m "chore: build signed NABZ TUNNEL VPN APK and sync manifests"
+          git diff --staged --quiet || git commit -m "chore: build signed NABZ TUNNEL VPN APK and sync manifests [skip ci]"
           git push
 
       - name: Upload Build Artifacts

@@ -121,8 +121,9 @@ function normalizeLegacyDeviceCss(css: string): string {
   // 4. Strip CSS Color 4 gradient interpolation spaces (e.g. "--tw-gradient-position:to right in oklab")
   out = out.replace(/\s+in\s+(?:oklab|oklch|srgb|hsl|lab|lch)(?=[;\s,})])/gi, '');
 
-  // 5. Fallback gradient stop positions for browsers without CSS @property support (Android 8/9/10 WebViews)
-  out += '*,:before,:after{--tw-gradient-from-position:0%;--tw-gradient-via-position:50%;--tw-gradient-to-position:100%}';
+  // 5. Fallback defaults for browsers without CSS @property support (Android 8/9/10 WebViews)
+  out +=
+    '*,:before,:after{--tw-border-style:solid;--tw-gradient-position:initial;--tw-gradient-from:transparent;--tw-gradient-via:transparent;--tw-gradient-to:transparent;--tw-gradient-stops:initial;--tw-gradient-via-stops:initial;--tw-gradient-from-position:0%;--tw-gradient-via-position:50%;--tw-gradient-to-position:100%;--tw-shadow:0 0 transparent;--tw-inset-shadow:0 0 transparent;--tw-ring-shadow:0 0 transparent;--tw-inset-ring-shadow:0 0 transparent;--tw-outline-style:solid}';
 
   return out;
 }
