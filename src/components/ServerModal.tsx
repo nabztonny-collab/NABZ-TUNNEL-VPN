@@ -208,8 +208,10 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
                           srv.isFullVpnGateway || srv.adBlockEnabled
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-blue-50 text-blue-700'
+                            ? palette.isDark
+                              ? 'bg-emerald-900/70 text-emerald-200 border border-emerald-500/40'
+                              : 'bg-emerald-100 text-emerald-800'
+                            : `${palette.iconTileBg} ${palette.iconAccentText}`
                         }`}
                       >
                         {roleLabel}

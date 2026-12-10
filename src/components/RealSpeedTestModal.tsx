@@ -29,14 +29,15 @@ const SpeedCloudArrowIcon: React.FC<{ direction?: 'down' | 'up'; className?: str
   direction = 'down',
   className = 'w-4 h-4',
 }) => {
-  const arrowD =
-    direction === 'up'
-      ? 'M14.5 19.2v-5.2h-2l3.5-3.6 3.5 3.6h-2v5.2h-3z'
-      : 'M14.5 10.4v5.2h-2l3.5 3.6 3.5-3.6h-2v-5.2h-3z';
+  const isUpload = direction === 'up';
+  const arrowD = isUpload
+    ? 'M14.5 15.4v-5.8h-2l3.5-3.8 3.5 3.8h-2v5.8h-3z'
+    : 'M14.5 10.4v5.2h-2l3.5 3.6 3.5-3.6h-2v-5.2h-3z';
   return (
     <svg viewBox="0 0 32 24" className={className} aria-hidden="true">
       <path
         d="M9.5 21.5h13.8c3.1 0 5.7-2.4 5.7-5.5 0-2.7-1.9-4.9-4.5-5.4-.7-4-4.2-7.1-8.5-7.1-3.8 0-7 2.4-8.1 5.9-.3-.1-.7-.1-1-.1-3.1 0-5.6 2.5-5.6 5.6 0 3.4 2.8 6.6 8.2 6.6z"
+        transform={isUpload ? 'rotate(180 16 12)' : undefined}
         fill="currentColor"
         fillOpacity="0.22"
         stroke="currentColor"

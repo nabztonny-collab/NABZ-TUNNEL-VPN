@@ -51,8 +51,8 @@ import { WelcomePopupModal } from './components/WelcomePopupModal';
 import { DEFAULT_UPDATE_ORIGIN, getEffectiveUpdateOrigin, isNativeAndroidRuntime, joinUpdateUrl } from './utils/updateOrigin';
 import { getThemePalette } from './utils/theme';
 
-const BUNDLED_CONFIG_VERSION = '10.0.24';
-const BUNDLED_VERSION_CODE = 190086;
+const BUNDLED_CONFIG_VERSION = '10.0.25';
+const BUNDLED_VERSION_CODE = 190087;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
 const RECONNECT_BACKOFF_MS = [1200, 2000, 3000, 4000, 5000, 6000];
 const VPN_DISCLOSURE_STORAGE_KEY = 'nabz_vpn_disclosure_v1';

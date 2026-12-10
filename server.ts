@@ -21,9 +21,9 @@ import {
 } from './src/utils/networkSecurity.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const APP_VERSION = '10.0.24';
-const APP_VERSION_CODE = 190086;
-const CONFIG_VERSION = '10.0.24';
+const APP_VERSION = '10.0.25';
+const APP_VERSION_CODE = 190087;
+const CONFIG_VERSION = '10.0.25';
 const MIN_SUPPORTED_SDK = 26;
 const MAX_SESSIONS = 500;
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -1288,7 +1288,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     }
   };
 
-  const CONFIG_BUNDLE_ISSUED_AT = '2026-12-10T04:30:00.000Z';
+  const CONFIG_BUNDLE_ISSUED_AT = '2026-12-10T05:00:00.000Z';
 
   const buildCurrentConfigBundle = () => {
     const provisionedGateways = getConfiguredGateways().filter((g) => g.provisioned && g.ip);
@@ -1314,12 +1314,12 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
     );
   };
 
-  const RELEASE_NOTES_V24 = [
-    'v10.0.24 (190086) Upgrade for v10.0.23 and earlier users',
-    'Real background OTA bundle installation & verified config sync with post-install Update Success',
-    'Full custom theme synchronization (M/D/G/B) across Privacy, Speed Test, Update, Hotshare, and Server screens',
-    'Upward upload arrow orientation vis-a-vis download and hardened VpnService DNS shield',
-    'Verified SHA-256 checksums, offline update guidance, and forward-only release enforcement',
+  const RELEASE_NOTES_V25 = [
+    'v10.0.25 (190087) Upgrade for v10.0.24 and earlier users',
+    'Cross-device CSS compatibility fix ensuring M/D/G/B themes render on all Android WebViews & mobile browsers',
+    'Opposite-facing upload cloud silhouette with upward upload arrow on home & speed test meters',
+    'Real background OTA bundle installation, verified SHA-256 sync, and immediate Service Worker cache refresh',
+    'Hardened VpnService encrypted DNS shield, zero-log privacy mode, and forward-only release enforcement',
   ];
 
   const sendUpdateManifestPayload = (_req: express.Request, res: express.Response) => {
@@ -1339,7 +1339,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       minSupportedVersionCode: 190080,
       mandatory: false,
       publishedAt: new Date().toISOString(),
-      releaseNotes: RELEASE_NOTES_V24,
+      releaseNotes: RELEASE_NOTES_V25,
       apkAvailable: apkInfo.apkAvailable,
       apkUrl: '/updates/latest.apk',
       apkSizeBytes: apkInfo.apkSizeBytes,
@@ -1407,7 +1407,7 @@ export async function createNabzApp(options: CreateAppOptions = {}) {
       otaUrl: otaInfo.otaUrl,
       otaSizeBytes: otaInfo.otaSizeBytes,
       otaSha256: otaInfo.otaSha256,
-      releaseNotes: RELEASE_NOTES_V24,
+      releaseNotes: RELEASE_NOTES_V25,
       onlineNodes: onlineCount,
       totalNodes: liveChecks.length,
       provisionedGateways,

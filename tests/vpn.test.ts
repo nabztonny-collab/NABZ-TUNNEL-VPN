@@ -283,8 +283,8 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(xcprivacyXml.includes('NSPrivacyAccessedAPICategoryUserDefaults'), true);
     assert.equal(xcprivacyXml.includes('NSPrivacyTracking'), true);
     const complianceJson = JSON.parse(fs.readFileSync(storeCompliancePath, 'utf8'));
-    assert.equal(complianceJson.versionName, '10.0.24');
-    assert.equal(complianceJson.versionCode, 190086);
+    assert.equal(complianceJson.versionName, '10.0.25');
+    assert.equal(complianceJson.versionCode, 190087);
 
     const pMagenta = getThemePalette('magenta');
     const pDark = getThemePalette('dark');
@@ -297,10 +297,10 @@ describe('Security, SSRF & Network Utilities', () => {
     assert.equal(new Set([pMagenta.accentHex, pDark.accentHex, pGreen.accentHex, pBlue.accentHex]).size, 4);
     assert.equal(pBlue.accentHex, '#2014ba');
 
-    const welcomeKey24 = buildWelcomeVersionKey(190086, '10.0.24');
-    assert.equal(shouldShowWelcomePopup('', welcomeKey24), true);
-    assert.equal(shouldShowWelcomePopup(welcomeKey24, welcomeKey24), false);
-    assert.equal(shouldShowWelcomePopup(welcomeKey24, buildWelcomeVersionKey(190087, '10.0.25')), true);
+    const welcomeKey25 = buildWelcomeVersionKey(190087, '10.0.25');
+    assert.equal(shouldShowWelcomePopup('', welcomeKey25), true);
+    assert.equal(shouldShowWelcomePopup(welcomeKey25, welcomeKey25), false);
+    assert.equal(shouldShowWelcomePopup(welcomeKey25, buildWelcomeVersionKey(190088, '10.0.26')), true);
 
     const bundle23 = buildVerifiedConfigBundle('10.0.23', SERVERS_DATA, NETWORK_PAYLOADS_DATA, '2026-12-06T00:00:00.000Z');
     assert.equal(hasConfigBundleContentChanged(bundle23, SERVERS_DATA, NETWORK_PAYLOADS_DATA), false);
@@ -431,13 +431,13 @@ describe('HTTP Server Security, Auth, Gateways & Rate-Limit Loopback Integration
     const gwData = await gwRes.json();
     assert.equal(gwData.gateways.length, 0);
 
-    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.24 / 190086 with CORS header, OTA bundle metadata, and valid configBundle
+    // 9. Dedicated unauthenticated update manifest endpoint returns v10.0.25 / 190087 with CORS header, OTA bundle metadata, and valid configBundle
     const manifestRes = await fetch(`${baseUrl}/updates/manifest.json`);
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.latestVersion, '10.0.24');
-    assert.equal(manifest.latestVersionCode, 190086);
+    assert.equal(manifest.latestVersion, '10.0.25');
+    assert.equal(manifest.latestVersionCode, 190087);
     assert.equal(manifest.apkUrl, '/updates/latest.apk');
     assert.equal(manifest.otaUrl, '/updates/ota-web.zip');
     assert.equal(manifest.otaAvailable, true);

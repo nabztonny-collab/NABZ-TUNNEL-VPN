@@ -23,9 +23,10 @@ const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> =
   const uid = useId().replace(/:/g, '');
   const maskId = `nabz-cloud-${direction}-${uid}`;
   const isUpload = direction === 'up';
-  // Download points straight down (↓); Upload points straight up (↑) vis-a-vis Download
+  // Download cloud faces upright (dome top, flat bottom) with ↓ arrow;
+  // Upload cloud rotates 180° (opposite direction: flat top, dome bottom) with ↑ arrow inside
   const arrowD = isUpload
-    ? 'M14.5 19.6v-5.6h-2.3l3.8-4.0 3.8 4.0h-2.3v5.6h-3z'
+    ? 'M14.5 15.4v-6.0h-2.3l3.8-4.0 3.8 4.0h-2.3v6.0h-3z'
     : 'M14.5 10.0v5.6h-2.3l3.8 4.0 3.8-4.0h-2.3v-5.6h-3z';
 
   return (
@@ -38,9 +39,9 @@ const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> =
         <linearGradient
           id={`${maskId}-grad`}
           x1="0"
-          y1="0"
+          y1={isUpload ? '1' : '0'}
           x2="0"
-          y2="1"
+          y2={isUpload ? '0' : '1'}
         >
           <stop offset="0%" stopColor="#ffffff" />
           <stop offset="72%" stopColor="#f1f5f9" />
@@ -53,11 +54,13 @@ const ShadedCloudIcon: React.FC<{ direction: 'down' | 'up'; active: boolean }> =
           </g>
         </mask>
       </defs>
-      <path
-        d="M9.5 21.5h13.8c3.1 0 5.7-2.4 5.7-5.5 0-2.7-1.9-4.9-4.5-5.4-.7-4-4.2-7.1-8.5-7.1-3.8 0-7 2.4-8.1 5.9-.3-.1-.7-.1-1-.1-3.1 0-5.6 2.5-5.6 5.6 0 3.4 2.8 6.6 8.2 6.6z"
-        fill={`url(#${maskId}-grad)`}
-        mask={`url(#${maskId})`}
-      />
+      <g mask={`url(#${maskId})`}>
+        <path
+          d="M9.5 21.5h13.8c3.1 0 5.7-2.4 5.7-5.5 0-2.7-1.9-4.9-4.5-5.4-.7-4-4.2-7.1-8.5-7.1-3.8 0-7 2.4-8.1 5.9-.3-.1-.7-.1-1-.1-3.1 0-5.6 2.5-5.6 5.6 0 3.4 2.8 6.6 8.2 6.6z"
+          transform={isUpload ? 'rotate(180 16 12)' : undefined}
+          fill={`url(#${maskId}-grad)`}
+        />
+      </g>
     </svg>
   );
 };
